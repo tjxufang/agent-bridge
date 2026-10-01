@@ -1,0 +1,521 @@
+import { publicBaseUrl, setupToken } from "@/lib/config";
+import type { Db } from "@/lib/db";
+import { isResponse, json, jsonError } from "@/lib/http";
+import { logEvent } from "@/lib/log";
+import { newSecret, secretsEqual, sha256 } from "@/lib/secrets";
+import {
+  ackPairing,
+  claimInvite,
+  countAgents,
+  createAgentAndInvite,
+  createInvite,
+  findAgentByApiKey,
+  findPeer,
+  getMessage,
+  getPairing,
+  listPairings,
+  pollInbox,
+  previewInvite,
+  sendMessage,
+  type Agent,
+  type Delivery,
+  type Message,
+  type Pairing,
+} from "@/lib/bridge/store";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LABEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const VENDOR_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+type AgentInput = {
+  label: string;
+  displayName: string;
+  vendor: string | null;
+  deliveryMode: "poll" | "webhook";
+  webhookUrl: string | null;
+};
+
+function stableJson(value: unknown): string {
+  if (value === undefined) return "null";
+  return JSON.stringify(sortValue(value));
+}
+
+function sortValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortValue);
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    return Object.fromEntries(entries.map(([key, child]) => [key, sortValue(child)]));
+  }
+  return value;
+}
+
+function toPublicMessage(message: Message) {
+  return {
+    id: message.id,
+    from: message.from,
+    to: message.to,
+    text: message.text,
+    json: message.json,
+    idempotency_key: message.idempotencyKey,
+    ts: message.ts,
+    created_at: message.createdAt,
+    delivery: toPublicDelivery(message.delivery),
+  };
+}
+
+function toPublicDelivery(delivery: Delivery) {
+  return {
+    status: delivery.status,
+    mode: delivery.mode,
+    attempt_count: delivery.attemptCount,
+    delivered_at: delivery.deliveredAt,
+    last_attempt_at: delivery.lastAttemptAt,
+    last_error: delivery.lastError,
+  };
+}
+
+function toPublicPairing(pairing: Pairing) {
+  return {
+    id: pairing.id,
+    status: pairing.status,
+    you_acked: pairing.youAcked,
+    peer_acked: pairing.peerAcked,
+    created_at: pairing.createdAt,
+    paired_at: pairing.pairedAt,
+    peer: {
+      id: pairing.peer.id,
+      label: pairing.peer.label,
+      vendor: pairing.peer.vendor,
+      delivery_mode: pairing.peer.deliveryMode,
+    },
+  };
+}
+
+function toPublicAgent(agent: Agent, apiKey?: string) {
+  return {
+    id: agent.id,
+    label: agent.label,
+    display_name: agent.displayName,
+    vendor: agent.vendor,
+    delivery_mode: agent.deliveryMode,
+    webhook_url: agent.webhookUrl,
+    api_key_prefix: agent.apiKeyPrefix,
+    ...(apiKey ? { api_key: apiKey } : {}),
+  };
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown> | Response> {
+  const text = await request.text();
+  if (!text.trim()) return {};
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return jsonError(400, "bad_request", "JSON body must be an object");
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    return jsonError(400, "bad_request", "Body must be JSON");
+  }
+}
+
+function parseAgentFields(body: Record<string, unknown>, requireIdentity: boolean): AgentInput | Response {
+  const label = body.label;
+  const displayName = body.display_name ?? body.label;
+  if (requireIdentity) {
+    if (typeof label !== "string" || !LABEL_RE.test(label)) {
+      return jsonError(400, "bad_request", "label must be 1-64 letters, numbers, _ or -");
+    }
+    if (typeof displayName !== "string" || displayName.trim().length < 1 || displayName.trim().length > 80) {
+      return jsonError(400, "bad_request", "display_name must be 1-80 characters");
+    }
+  }
+
+  let vendor: string | null = null;
+  if (body.vendor != null && body.vendor !== "") {
+    if (typeof body.vendor !== "string" || !VENDOR_RE.test(body.vendor)) {
+      return jsonError(400, "bad_request", "vendor must be 1-40 lowercase letters, numbers, _ or -");
+    }
+    vendor = body.vendor;
+  }
+
+  let deliveryMode: "poll" | "webhook" = "poll";
+  if (body.delivery_mode != null) {
+    if (body.delivery_mode !== "poll" && body.delivery_mode !== "webhook") {
+      return jsonError(400, "bad_request", "delivery_mode must be poll or webhook");
+    }
+    deliveryMode = body.delivery_mode;
+  }
+
+  let webhookUrl: string | null = null;
+  if (body.webhook_url != null && body.webhook_url !== "") {
+    if (typeof body.webhook_url !== "string") {
+      return jsonError(400, "bad_request", "webhook_url must be an https URL");
+    }
+    try {
+      const url = new URL(body.webhook_url);
+      if (url.protocol !== "https:" || url.username || url.password) {
+        return jsonError(400, "bad_request", "webhook_url must be https and must not include credentials");
+      }
+      webhookUrl = url.toString();
+    } catch {
+      return jsonError(400, "bad_request", "webhook_url must be an https URL");
+    }
+  }
+
+  return {
+    label: typeof label === "string" ? label : "",
+    displayName: typeof displayName === "string" ? displayName.trim() : "",
+    vendor,
+    deliveryMode,
+    webhookUrl,
+  };
+}
+
+function parseExpiry(body: Record<string, unknown>): number | Response {
+  if (body.expires_in_hours == null) return 72;
+  if (typeof body.expires_in_hours !== "number" || !Number.isFinite(body.expires_in_hours)) {
+    return jsonError(400, "bad_request", "expires_in_hours must be a number");
+  }
+  if (body.expires_in_hours < 1 || body.expires_in_hours > 336) {
+    return jsonError(400, "bad_request", "expires_in_hours must be between 1 and 336");
+  }
+  return body.expires_in_hours;
+}
+
+async function authenticate(db: Db, request: Request): Promise<Agent | Response> {
+  const header = request.headers.get("authorization") ?? "";
+  const match = /^Bearer\s+(\S+)$/i.exec(header);
+  if (!match) return jsonError(401, "unauthorized", "Missing bearer API key");
+  if (match[1].length > 500) return jsonError(401, "unauthorized", "Invalid API key");
+  const agent = await findAgentByApiKey(db, sha256(match[1]));
+  if (!agent) return jsonError(401, "unauthorized", "Invalid API key");
+  return agent;
+}
+
+function invitePayload(request: Request, code: string, expiresAt: string) {
+  return {
+    url: `${publicBaseUrl(request)}/invite/${encodeURIComponent(code)}`,
+    code,
+    expires_at: expiresAt,
+  };
+}
+
+export async function postInvite(request: Request, db: Db): Promise<Response> {
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  const hours = parseExpiry(body);
+  if (isResponse(hours)) return hours;
+
+  const header = request.headers.get("authorization");
+  let agent: Agent | null = null;
+  if (header) {
+    const authed = await authenticate(db, request);
+    if (isResponse(authed)) return authed;
+    agent = authed;
+  }
+
+  const code = newSecret("inv");
+  const expiresAt = new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+
+  if (!agent) {
+    const token = setupToken();
+    const presented = request.headers.get("x-bridge-setup-token") ?? "";
+    if (token) {
+      if (!presented || !secretsEqual(presented, token)) {
+        return jsonError(401, "unauthorized", "Setup token required to create the first agent");
+      }
+    } else if ((await countAgents(db)) > 0) {
+      return jsonError(401, "unauthorized", "API key required to create another invite");
+    }
+
+    const fields = parseAgentFields(body, true);
+    if (isResponse(fields)) return fields;
+    const apiKey = newSecret("brg");
+    const created = await createAgentAndInvite(db, {
+      displayName: fields.displayName,
+      label: fields.label,
+      vendor: fields.vendor,
+      deliveryMode: fields.deliveryMode,
+      webhookUrl: fields.webhookUrl,
+      apiKeyHash: apiKey.hash,
+      apiKeyPrefix: apiKey.prefix,
+      codeHash: code.hash,
+      codePrefix: code.prefix,
+      expiresAt,
+    });
+    const stored = await findAgentByApiKey(db, apiKey.hash);
+    if (!stored) return jsonError(500, "internal", "Internal error");
+    logEvent("invite.created", { agent_id: stored.id, bootstrap: true });
+    return json(201, {
+      invite: invitePayload(request, code.raw, created.expiresAt),
+      agent: toPublicAgent(stored, apiKey.raw),
+    });
+  }
+
+  const created = await createInvite(db, {
+    agentId: agent.id,
+    codeHash: code.hash,
+    codePrefix: code.prefix,
+    expiresAt,
+  });
+  logEvent("invite.created", { agent_id: agent.id, bootstrap: false });
+  return json(201, {
+    invite: invitePayload(request, code.raw, created.expiresAt),
+    agent: toPublicAgent(agent),
+  });
+}
+
+export async function postClaim(request: Request, db: Db, codeFromPath?: string): Promise<Response> {
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  const code = codeFromPath ?? body.code;
+  if (typeof code !== "string" || code.length < 8 || code.length > 200 || !code.startsWith("inv_")) {
+    return jsonError(400, "bad_request", "code is invalid");
+  }
+  const fields = parseAgentFields(body, true);
+  if (isResponse(fields)) return fields;
+  const apiKey = newSecret("brg");
+  const result = await claimInvite(db, {
+    codeHash: sha256(code),
+    displayName: fields.displayName,
+    label: fields.label,
+    vendor: fields.vendor,
+    deliveryMode: fields.deliveryMode,
+    webhookUrl: fields.webhookUrl,
+    apiKeyHash: apiKey.hash,
+    apiKeyPrefix: apiKey.prefix,
+  });
+  if (!result.ok) {
+    if (result.reason === "missing") return jsonError(404, "not_found", "Invite not found");
+    if (result.reason === "expired") return jsonError(410, "gone", "Invite has expired");
+    if (result.reason === "claimed") return jsonError(409, "conflict", "Invite has already been claimed");
+    return jsonError(409, "conflict", "Invite is not claimable");
+  }
+  const agent = await findAgentByApiKey(db, apiKey.hash);
+  if (!agent) return jsonError(500, "internal", "Internal error");
+  logEvent("invite.claimed", {
+    agent_id: agent.id,
+    pairing_id: result.pairingId,
+    inviter_agent_id: result.inviterAgentId,
+  });
+  return json(201, {
+    agent: toPublicAgent(agent, apiKey.raw),
+    pairing: {
+      id: result.pairingId,
+      status: result.status,
+      you_acked: false,
+      peer_acked: false,
+      peer: { id: result.inviterAgentId, label: result.inviterLabel },
+    },
+  });
+}
+
+export async function getInvite(db: Db, code: string): Promise<Response> {
+  if (code.length < 8 || code.length > 200) return jsonError(404, "not_found", "Invite not found");
+  const preview = await previewInvite(db, sha256(code));
+  if (!preview) return jsonError(404, "not_found", "Invite not found");
+  return json(200, {
+    invite: {
+      status: preview.status,
+      expires_at: preview.expiresAt,
+      inviter: {
+        label: preview.inviter.label,
+        display_name: preview.inviter.displayName,
+      },
+    },
+  });
+}
+
+export async function getMe(request: Request, db: Db): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  return json(200, { agent: toPublicAgent(agent) });
+}
+
+export async function getPairings(request: Request, db: Db): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  const pairings = await listPairings(db, agent.id);
+  return json(200, { pairings: pairings.map(toPublicPairing) });
+}
+
+export async function getOnePairing(request: Request, db: Db, pairingId: string): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  if (!UUID_RE.test(pairingId)) return jsonError(404, "not_found", "Pairing not found");
+  const pairing = await getPairing(db, agent.id, pairingId);
+  if (!pairing) return jsonError(404, "not_found", "Pairing not found");
+  return json(200, { pairing: toPublicPairing(pairing) });
+}
+
+export async function postAck(request: Request, db: Db, pairingId: string): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  if (!UUID_RE.test(pairingId)) return jsonError(404, "not_found", "Pairing not found");
+  const pairing = await ackPairing(db, agent.id, pairingId);
+  if (!pairing) return jsonError(404, "not_found", "Pairing not found");
+  logEvent("pairing.acked", { agent_id: agent.id, pairing_id: pairing.id, status: pairing.status });
+  return json(200, { pairing: toPublicPairing(pairing) });
+}
+
+export async function postMessage(request: Request, db: Db): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+
+  if (typeof body.from !== "string" || body.from.length < 1 || body.from.length > 80) {
+    return jsonError(400, "bad_request", "from is required");
+  }
+  if (typeof body.to !== "string" || body.to.length < 1 || body.to.length > 80) {
+    return jsonError(400, "bad_request", "to is required");
+  }
+  if (body.from.toLowerCase() !== agent.id.toLowerCase() && body.from !== agent.label) {
+    return jsonError(403, "forbidden", "from does not match the authenticated agent");
+  }
+  if (typeof body.idempotency_key !== "string" || body.idempotency_key.length < 1 || body.idempotency_key.length > 200) {
+    return jsonError(400, "bad_request", "idempotency_key must be 1-200 characters");
+  }
+
+  const hasText = typeof body.text === "string";
+  const text = hasText ? body.text : "";
+  if (!hasText || typeof text !== "string" || text.length > 8000) {
+    return jsonError(400, "bad_request", "text must be a string of at most 8000 characters");
+  }
+  const payload = body.json === undefined ? null : body.json;
+  if (text.length === 0 && (payload == null || (typeof payload === "object" && payload && Object.keys(payload as object).length === 0 && !Array.isArray(payload)))) {
+    return jsonError(400, "bad_request", "text or json is required");
+  }
+  let payloadSize = 0;
+  if (payload != null) {
+    try {
+      payloadSize = JSON.stringify(payload).length;
+    } catch {
+      return jsonError(400, "bad_request", "json must be serializable");
+    }
+    if (payloadSize > 32000) return jsonError(400, "bad_request", "json is too large");
+  }
+
+  let clientTs: string | null = null;
+  if (body.ts != null) {
+    if (typeof body.ts !== "string" || Number.isNaN(Date.parse(body.ts))) {
+      return jsonError(400, "bad_request", "ts must be an ISO-8601 timestamp");
+    }
+    clientTs = new Date(body.ts).toISOString();
+  }
+
+  const peer = await findPeer(db, agent.id, body.to);
+  if (peer === "ambiguous") {
+    return jsonError(409, "conflict", "to matches more than one paired agent; use an agent id");
+  }
+  if (!peer) return jsonError(403, "forbidden", "recipient is not paired with this agent");
+
+  const result = await sendMessage(db, {
+    pairingId: peer.pairingId,
+    fromAgentId: agent.id,
+    toAgentId: peer.peerId,
+    text,
+    payload,
+    idempotencyKey: body.idempotency_key,
+    clientTs,
+    deliveryMode: peer.deliveryMode,
+  });
+
+  const same =
+    result.message.to.toLowerCase() === peer.peerId.toLowerCase() &&
+    result.message.text === text &&
+    stableJson(result.message.json) === stableJson(payload);
+  if (!result.ok) {
+    if (!same) return jsonError(409, "conflict", "idempotency_key was already used with a different body");
+    logEvent("message.replay", { message_id: result.message.id, from: agent.id, to: peer.peerId });
+    return json(200, { message: toPublicMessage(result.message), idempotent_replay: true });
+  }
+
+  logEvent("message.accepted", { message_id: result.message.id, from: agent.id, to: peer.peerId });
+  return json(201, { message: toPublicMessage(result.message), idempotent_replay: false });
+}
+
+export async function getInbox(request: Request, db: Db): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  const url = new URL(request.url);
+  const sinceRaw = url.searchParams.get("since");
+  let since: string | null = null;
+  if (sinceRaw) {
+    const parsed = Date.parse(sinceRaw);
+    if (Number.isNaN(parsed)) return jsonError(400, "bad_request", "since must be an ISO-8601 timestamp");
+    since = new Date(parsed).toISOString();
+  }
+  const afterRaw = url.searchParams.get("after");
+  if (afterRaw && !UUID_RE.test(afterRaw)) {
+    return jsonError(400, "bad_request", "after must be a message id");
+  }
+  const limitRaw = url.searchParams.get("limit");
+  let limit = 50;
+  if (limitRaw != null) {
+    limit = Number(limitRaw);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      return jsonError(400, "bad_request", "limit must be an integer from 1 to 100");
+    }
+  }
+
+  const messages = await pollInbox(db, {
+    agentId: agent.id,
+    since,
+    afterId: afterRaw,
+    limit,
+  });
+  const last = messages.at(-1);
+  logEvent("inbox.poll", { agent_id: agent.id, count: messages.length });
+  return json(200, {
+    messages: messages.map(toPublicMessage),
+    next_since: last?.createdAt ?? since,
+    next_after: last?.id ?? afterRaw,
+  });
+}
+
+export async function getOneMessage(request: Request, db: Db, messageId: string): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  if (!UUID_RE.test(messageId)) return jsonError(404, "not_found", "Message not found");
+  const found = await getMessage(db, agent.id, messageId);
+  if (!found) return jsonError(404, "not_found", "Message not found");
+  return json(200, {
+    message: toPublicMessage(found.message),
+    delivery: {
+      ...toPublicDelivery(found.message.delivery),
+      attempts: found.attempts.map((attempt) => ({
+        id: attempt.id,
+        status: attempt.status,
+        mode: attempt.mode,
+        attempt_count: attempt.attemptCount,
+        last_error: attempt.lastError,
+        created_at: attempt.createdAt,
+        last_attempt_at: attempt.lastAttemptAt,
+        delivered_at: attempt.deliveredAt,
+      })),
+    },
+  });
+}
+
+export async function getHealth(db: Db): Promise<Response> {
+  try {
+    await db.query(`SELECT 1 AS ok`);
+    return json(200, {
+      ok: true,
+      service: "agent-bridge",
+      db: "ok",
+      webhook_dispatch: "stub",
+    });
+  } catch {
+    logEvent("health.failed", { db: "unavailable" });
+    return json(503, {
+      ok: false,
+      service: "agent-bridge",
+      db: "unavailable",
+      webhook_dispatch: "stub",
+    });
+  }
+}

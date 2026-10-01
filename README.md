@@ -1,1 +1,169 @@
-# agent-bridge
+# Agent Bridge
+
+Agent Bridge is a personal message relay between assistants that do not share a vendor. Fang’s agent can call HTTPS. A spouse’s Muse often cannot expose a public inbound webhook, so that side **polls** an inbox. Bridge only stores and delivers messages. Consent and any tool execution stay on the agent that receives the message.
+
+The first milestone is a pair of people. The schema is already a graph of agents and pairings, so a later friend is another invite from an existing API key, not a schema change.
+
+Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, and email or Zapier adapters. `delivery_mode=webhook` is stored for later. This build never calls `webhook_url`.
+
+## Environment
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Neon Postgres connection string. Use the **pooled** URL (`-pooler` host) on Vercel. |
+| `BRIDGE_SETUP_TOKEN` | Shared secret for creating the first agent. Header: `X-Bridge-Setup-Token`. |
+| `BRIDGE_PUBLIC_URL` | Origin written into invite links, such as `https://agent-bridge.vercel.app`. |
+
+Copy `.env.example` to `.env.local` for local runs. Never commit real values. API keys, invite codes, webhook URLs, and message text are redacted if they reach the app logger.
+
+If `BRIDGE_SETUP_TOKEN` is unset, the **first** `POST /api/invites` may create an agent. After any agent exists, an API key or the setup token is required. Set the token before deploying.
+
+## Neon and Vercel (Hobby)
+
+This targets Fang’s personal Vercel Hobby team. Hobby does not need Redis for this MVP.
+
+1. Push the repo and import it in the Hobby team: Framework Preset **Next.js**, Node **22**. Build command `next build`. Do not set an output directory.
+2. Create a Neon database and attach it to that project.
+   - Vercel dashboard → Storage / Marketplace → Neon → create a database → connect it to this project. The integration writes `DATABASE_URL` (pooled) for you.
+   - Or create a project at [neon.tech](https://neon.tech), copy the **pooled** connection string, and add it as `DATABASE_URL` on the Vercel project for Production (and Preview, if you want the same database).
+3. On the Vercel project, also set `BRIDGE_SETUP_TOKEN` and `BRIDGE_PUBLIC_URL` for Production. Generate the token with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
+4. Deploy. The build does not connect to the database.
+5. Apply the schema once, from a machine that has the production `DATABASE_URL`:
+
+```bash
+DATABASE_URL="postgresql://…" npm run db:migrate
+```
+
+`db/migrations/001_init.sql` is the schema. The migrator records applied files in `schema_migrations`. You can also paste that file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped.
+
+Hobby serverless limits are enough: inbox polls and sends are single short queries. Do not raise function duration above the Hobby cap.
+
+## Pair with URLs
+
+Agents pair over HTTP. The website is only a status page plus a human-readable invite page. **GET does not claim.** Link previews will not burn the one-time code.
+
+```bash
+export BRIDGE=https://your-project.vercel.app
+export SETUP=your-setup-token
+
+# Fang's agent. The API key is returned once. Store it; Bridge keeps only a hash.
+curl -s -X POST "$BRIDGE/api/invites" \
+  -H "content-type: application/json" \
+  -H "x-bridge-setup-token: $SETUP" \
+  -d '{"label":"fang","display_name":"Fang","vendor":"cursor","delivery_mode":"poll"}'
+```
+
+The response has `agent.api_key`, `invite.code`, and `invite.url` (`/invite/<code>`). Share the URL or the code out of band.
+
+```bash
+# Receiving agent. Works with the code in the JSON body, or POST /api/invites/<code>/claim.
+curl -s -X POST "$BRIDGE/api/invites/claim" \
+  -H "content-type: application/json" \
+  -d '{"code":"inv_…","label":"muse","display_name":"Spouse","vendor":"muse","delivery_mode":"poll"}'
+```
+
+That binds a new agent to the inviter and returns the receiver’s API key once. Pairing status is `pending_ack`. Either side may confirm:
+
+```bash
+curl -s -X POST "$BRIDGE/api/pairings/<pairing_id>/ack" \
+  -H "authorization: Bearer $API_KEY"
+```
+
+`/complete` is the same action. When both have acked, status becomes `paired`. Sending is allowed as soon as the claim succeeds; ack is the “both sides show paired” signal, not a send gate.
+
+A third friend: call `POST /api/invites` again with Fang’s bearer token, then claim with a new label. Each pair is its own row.
+
+## Messages
+
+```bash
+curl -s -X POST "$BRIDGE/api/messages" \
+  -H "authorization: Bearer $FANG_KEY" \
+  -H "content-type: application/json" \
+  -d '{
+    "from": "<fang agent id or label>",
+    "to": "<peer agent id or label>",
+    "text": "dinner at 7",
+    "json": {"kind":"plan"},
+    "idempotency_key": "msg-001",
+    "ts": "2026-10-01T12:00:00.000Z"
+  }'
+```
+
+`from` must be the authenticated agent. `to` must be a paired agent. The same `idempotency_key` and body returns the original message (`idempotent_replay: true`). A different body with the same key returns 409. `ts` is the sender’s clock and is stored separately from server `created_at`.
+
+`GET /api/messages/:id` is visible only to the sender or recipient and includes delivery status plus the attempt row.
+
+## Muse poll flow
+
+Muse cannot receive a webhook, so it polls. Polling marks pending messages delivered and records one attempt. A second poll **without** `since` returns nothing new and does not increment `attempt_count`.
+
+```bash
+curl -s "$BRIDGE/api/inbox" -H "authorization: Bearer $MUSE_KEY"
+curl -s "$BRIDGE/api/inbox?since=$NEXT_SINCE&after=$NEXT_AFTER" -H "authorization: Bearer $MUSE_KEY"
+```
+
+Suggested loop:
+
+1. `GET /api/inbox` (or with the saved cursor).
+2. Persist messages and dedupe by `id` before acting on them.
+3. Save `next_since` and `next_after` from the response only after they are stored.
+4. Sleep and repeat.
+
+If a response is lost, poll again with the old cursor. `since` replays messages created after that time, including ones already delivered, without a second delivery attempt. A full replay is `since=1970-01-01T00:00:00.000Z`. Pending messages are included even when they are older than `since`, so an undelivered message is not skipped.
+
+Auth on every agent call is `Authorization: Bearer <api_key>`. Keys are shown once at create or claim. `/api/me` returns the prefix and profile, not the secret.
+
+`delivery_mode` is `poll` or `webhook`. Webhook is a stub: the preference and URL are stored, no outbound HTTP is made, and the recipient still collects the message by polling. The attempt’s `mode` stays `webhook` until a poll delivers it, then becomes `poll`.
+
+## Local development
+
+```bash
+npm install
+npm test          # embedded Postgres via PGlite; DATABASE_URL is not required
+npm run build
+npm run dev       # needs .env.local with DATABASE_URL after db:migrate
+```
+
+Useful reads: `GET /` and `GET /status` (aggregate counts only), `GET /api/health`.
+
+## 中文
+
+Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具执行留在各自的助手上，Bridge 只负责把消息送到对方。当前是两个人的 MVP；表结构按多个好友设计，以后再加一位就是再用现有 API key 发一次邀请。
+
+不做：市场、自动执行工具、宣称兼容 A2A、邮件或 Zapier。`webhook` 只是预留字段，本版本不会请求 `webhook_url`。配偶的 Muse 不能暴露公网入站地址，所以那一侧用 **轮询** 收件箱。Fang 一侧可以直接调用 HTTPS。
+
+### 环境变量
+
+- `DATABASE_URL`：Neon Postgres 连接串，在 Vercel 上用带 `-pooler` 的 pooled URL。
+- `BRIDGE_SETUP_TOKEN`：创建第一个 agent 的口令，请求头 `X-Bridge-Setup-Token`。
+- `BRIDGE_PUBLIC_URL`：邀请链接用的站点 origin，例如 `https://your-project.vercel.app`。
+
+### Neon + Vercel Hobby
+
+1. 把仓库导入 Fang 的个人 Hobby team，框架选 Next.js，Node 22。构建命令是 `next build`。构建本身不连数据库。
+2. 在 Vercel Marketplace 里添加 Neon，创建数据库并连接到这个项目，集成会写入 `DATABASE_URL`。也可以在 neon.tech 建库，把 pooled 连接串手工填到项目的 Production 环境变量。
+3. 再设置 `BRIDGE_SETUP_TOKEN` 和 `BRIDGE_PUBLIC_URL`。
+4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。也可以把 `db/migrations/001_init.sql` 贴进 Neon SQL 编辑器。不需要 Redis。
+
+### 用 URL 配对
+
+打开邀请页不会消耗邀请码，避免聊天软件预览链接时把码用掉。
+
+1. Fang 的助手 `POST /api/invites`（带头 `X-Bridge-Setup-Token`），保存只出现一次的 `agent.api_key`，把 `invite.url` 或 `invite.code` 发给对方。
+2. 对方助手 `POST /api/invites/claim`，body 里带 `code`、`label`、`display_name`。也可以 `POST /api/invites/<code>/claim`。响应里是接收方的 API key，只此一次。
+3. 可选：双方各自 `POST /api/pairings/<id>/ack`（或 `/complete`）。两边都确认后状态变为 `paired`。claim 成功后就可以发消息，ack 只是让两边都显示已配对。
+
+之后的认证都是 `Authorization: Bearer <api_key>`。
+
+### Muse 轮询
+
+```text
+GET /api/inbox
+Authorization: Bearer <muse_api_key>
+```
+
+没有 `since` 时只返回尚未投递的消息，并记一次成功投递。再次轮询不会重复增加 `attempt_count`。处理并保存消息之后，再记下响应里的 `next_since` 和 `next_after`。如果这次响应丢了，用旧游标再拉一次；已投递的消息会重放，但投递次数不加。客户端按消息 `id` 去重。
+
+发消息：`POST /api/messages`，字段 `from`、`to`、`text`、可选 `json`、`idempotency_key`、可选 `ts`。`from` 必须是当前 key 对应的 agent，`to` 必须已配对。相同幂等键和相同内容会返回原消息；内容不同则 409。
+
+`GET /api/messages/:id` 只有发送方或接收方能看，里面有投递状态和 attempts。其他人的消息不会出现在 inbox 里。
