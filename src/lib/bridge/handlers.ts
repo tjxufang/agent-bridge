@@ -17,6 +17,7 @@ import {
   pollInbox,
   previewInvite,
   sendMessage,
+  setPeerNickname,
   type Agent,
   type Delivery,
   type Message,
@@ -26,6 +27,7 @@ import {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LABEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const VENDOR_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const NICKNAME_MAX = 64;
 
 type AgentInput = {
   label: string;
@@ -84,6 +86,8 @@ function toPublicPairing(pairing: Pairing) {
     peer_acked: pairing.peerAcked,
     created_at: pairing.createdAt,
     paired_at: pairing.pairedAt,
+    peer_nickname: pairing.peerNickname,
+    peer_calls_you: pairing.peerCallsYou,
     peer: {
       id: pairing.peer.id,
       label: pairing.peer.label,
@@ -350,6 +354,48 @@ export async function getOnePairing(request: Request, db: Db, pairingId: string)
   return json(200, { pairing: toPublicPairing(pairing) });
 }
 
+function parsePeerNickname(value: unknown): string | null | Response {
+  if (value === null) return null;
+  if (typeof value !== "string") {
+    return jsonError(400, "bad_request", "peer_nickname must be a string or null");
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  if ([...trimmed].length > NICKNAME_MAX) {
+    return jsonError(400, "bad_request", "peer_nickname must be at most 64 characters");
+  }
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) {
+    return jsonError(400, "bad_request", "peer_nickname must not contain control characters");
+  }
+  return trimmed;
+}
+
+export async function patchPairing(request: Request, db: Db, pairingId: string): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  if (!UUID_RE.test(pairingId)) return jsonError(404, "not_found", "Pairing not found");
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+  if (!Object.prototype.hasOwnProperty.call(body, "peer_nickname")) {
+    return jsonError(400, "bad_request", "peer_nickname is required");
+  }
+  const nickname = parsePeerNickname(body.peer_nickname);
+  if (isResponse(nickname)) return nickname;
+  const result = await setPeerNickname(db, agent.id, pairingId, nickname);
+  if (!result.ok) {
+    if (result.reason === "conflict") {
+      return jsonError(409, "conflict", "peer_nickname is already used for another pairing");
+    }
+    return jsonError(404, "not_found", "Pairing not found");
+  }
+  logEvent("pairing.nickname_set", {
+    agent_id: agent.id,
+    pairing_id: result.pairing.id,
+    cleared: nickname == null,
+  });
+  return json(200, { pairing: toPublicPairing(result.pairing) });
+}
+
 export async function postAck(request: Request, db: Db, pairingId: string): Promise<Response> {
   const agent = await authenticate(db, request);
   if (isResponse(agent)) return agent;
@@ -408,7 +454,7 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
 
   const peer = await findPeer(db, agent.id, body.to);
   if (peer === "ambiguous") {
-    return jsonError(409, "conflict", "to matches more than one paired agent; use an agent id");
+    return jsonError(409, "conflict", "to matches more than one pairing; use an agent id");
   }
   if (!peer) return jsonError(403, "forbidden", "recipient is not paired with this agent");
 
