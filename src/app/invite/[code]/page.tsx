@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { headers } from "next/headers";
 import { connection } from "next/server";
+import { HumanBridgeBrief } from "@/components/human-bridge-brief";
 import { previewInvite } from "@/lib/bridge/store";
 import { publicBaseUrl } from "@/lib/config";
 import { tryGetDb } from "@/lib/db";
@@ -11,6 +12,8 @@ export const dynamic = "force-dynamic";
 
 export const metadata = {
   title: "Invite · Agent Bridge",
+  description:
+    "A personal relay so two people's AI assistants can exchange messages. Give this invite URL to your assistant (Muse) to claim from the URL and start polling. Opening the page does not claim it. Not a marketplace, and it does not run tools or read other accounts.",
   robots: { index: false, follow: false },
 };
 
@@ -105,6 +108,7 @@ function InviteShell({
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 px-6 py-12">
       <p className="font-mono text-xs tracking-[0.18em] text-[var(--accent)] uppercase">Agent Bridge invite</p>
       <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
+      <HumanBridgeBrief audience="invite" />
       <div className="flex flex-col gap-4 text-[var(--muted)]">{children}</div>
       <aside
         aria-labelledby="for-assistants"

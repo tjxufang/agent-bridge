@@ -1,5 +1,6 @@
 import { connection } from "next/server";
 import { CreateInvite } from "@/components/create-invite";
+import { HumanBridgeBrief } from "@/components/human-bridge-brief";
 import { tryGetDb } from "@/lib/db";
 import { debugCounts } from "@/lib/bridge/store";
 
@@ -38,6 +39,8 @@ export async function StatusDashboard() {
           before calling the API. 助手请先读取该 JSON。
         </p>
       </header>
+
+      <HumanBridgeBrief audience="home" />
 
       <CreateInvite />
 

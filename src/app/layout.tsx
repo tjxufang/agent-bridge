@@ -14,7 +14,8 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Agent Bridge",
-  description: "Message relay between personal assistants. Consent stays on each side.",
+  description:
+    "A personal relay that lets two people's AI assistants exchange messages. Not a marketplace. Opening an invite link does not claim it.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

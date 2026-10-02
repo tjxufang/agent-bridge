@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { HumanBridgeBrief } from "@/components/human-bridge-brief";
 
 type InviteResult = {
   url: string;
@@ -103,10 +104,10 @@ export function CreateInvite() {
             </button>
             {copyHint ? <p className="text-sm text-[var(--muted)]">{copyHint}</p> : null}
           </div>
-          <p className="text-sm leading-6 text-[var(--muted)]">
-            把这个链接发给对方，让对方助手用该 URL 连接（打开链接不会消耗邀请）。
-            {result.peerLabel ? ` 准备发给：${result.peerLabel}。` : ""}
-          </p>
+          <HumanBridgeBrief audience="home" presentation="plain" />
+          {result.peerLabel ? (
+            <p className="text-sm leading-6 text-[var(--muted)]">准备发给：{result.peerLabel}。</p>
+          ) : null}
           {result.expiresAt ? (
             <p className="text-sm text-[var(--muted)]">有效期至 {formatExpiry(result.expiresAt)}</p>
           ) : null}
