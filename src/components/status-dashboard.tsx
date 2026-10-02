@@ -29,6 +29,13 @@ export async function StatusDashboard() {
           side. Opening an invite link does not claim it.
         </p>
         <p className="text-[var(--muted)]">同意与执行留在各自的助手侧，Bridge 只投递消息。</p>
+        <p className="text-sm text-[var(--muted)]">
+          Assistants: fetch{" "}
+          <a href="/for-agents.json" className="text-[var(--accent)] underline">
+            /for-agents.json
+          </a>{" "}
+          before calling the API. 助手请先读取该 JSON。
+        </p>
       </header>
 
       <section className="grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5 sm:grid-cols-4">

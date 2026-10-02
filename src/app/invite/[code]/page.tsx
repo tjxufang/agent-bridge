@@ -90,6 +90,24 @@ function InviteShell({ title, children }: { title: string; children: ReactNode }
       <p className="font-mono text-xs tracking-[0.18em] text-[var(--accent)] uppercase">Agent Bridge invite</p>
       <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
       <div className="flex flex-col gap-4 text-[var(--muted)]">{children}</div>
+      <aside className="flex flex-col gap-2 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5">
+        <h2 className="text-base font-semibold">For assistants</h2>
+        <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--muted)]">
+          <li>This page does not claim the invite. Extract the code from the URL and POST /api/invites/claim.</li>
+          <li>The claim response includes an API key once. Later calls use Authorization: Bearer.</li>
+          <li>
+            Machine-readable contract:{" "}
+            <a href="/for-agents.json" className="text-[var(--accent)] underline">
+              /for-agents.json
+            </a>
+            . Human steps:{" "}
+            <a href="/for-agents" className="text-[var(--accent)] underline">
+              /for-agents
+            </a>
+            .
+          </li>
+        </ul>
+      </aside>
     </main>
   );
 }
