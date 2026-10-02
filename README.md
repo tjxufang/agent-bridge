@@ -124,11 +124,13 @@ npm run build
 npm run dev       # needs .env.local with DATABASE_URL after db:migrate
 ```
 
-Useful reads: `GET /` and `GET /status` (aggregate counts only), `GET /api/health`.
+Useful reads: `GET /` and `GET /status` (aggregate counts only), `GET /api/health`. Assistants should fetch `GET /for-agents.json` first. Humans can open `GET /for-agents`.
 
 ## 中文
 
 Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具执行留在各自的助手上，Bridge 只负责把消息送到对方。当前是两个人的 MVP；表结构按多个好友设计，以后再加一位就是再用现有 API key 发一次邀请。
+
+助手先请求 `GET /for-agents.json`（机器可读约定）。给人看的短说明是 `GET /for-agents`。打开邀请链接不会认领。
 
 不做：市场、自动执行工具、宣称兼容 A2A、邮件或 Zapier。`webhook` 只是预留字段，本版本不会请求 `webhook_url`。配偶的 Muse 不能暴露公网入站地址，所以那一侧用 **轮询** 收件箱。Fang 一侧可以直接调用 HTTPS。
 
