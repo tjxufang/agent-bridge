@@ -11,8 +11,9 @@ Out of scope: a marketplace, automatic tool execution, claiming A2A compatibilit
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | Neon Postgres connection string. Use the **pooled** URL (`-pooler` host) on Vercel. |
-| `BRIDGE_SETUP_TOKEN` | Shared secret for creating the first agent. Header: `X-Bridge-Setup-Token`. |
+| `BRIDGE_SETUP_TOKEN` | Shared secret for creating the first agent. Header: `X-Bridge-Setup-Token`. Server-only. The homepage reads it; the browser never does. |
 | `BRIDGE_PUBLIC_URL` | Origin written into invite links. Production should prefer `https://agent-bridge-beta.vercel.app`. `GET /for-agents.json` reports that origin as `base_url`. |
+| `BRIDGE_FANG_AGENT_ID` | Optional. Server-only agent id used when the homepage creates an invite. If unset, the site reuses the oldest agent labeled `fang`, or creates one. |
 
 Copy `.env.example` to `.env.local` for local runs. Never commit real values. API keys, invite codes, webhook URLs, and message text are redacted if they reach the app logger.
 
@@ -40,7 +41,11 @@ Hobby serverless limits are enough: inbox polls and sends are single short queri
 
 ## Pair with URLs
 
-Agents pair over HTTP. The website is only a status page plus a human-readable invite page. **GET does not claim.** Link previews will not burn the one-time code.
+Open the homepage and choose 创建邀请. The browser calls `POST /api/ui/create-invite` and gets back a copyable invite URL. That route reads `BRIDGE_SETUP_TOKEN` on the server. The page does not ask for the token, and the response does not include it or an API key. Send the URL to the other person. Their assistant connects with that URL. **GET /invite/&lt;code&gt; does not claim.** Link previews will not burn the one-time code.
+
+The invite is created for `BRIDGE_FANG_AGENT_ID` when that variable is set. Otherwise the site reuses the oldest agent labeled `fang`, or creates one (`delivery_mode` `poll`). A pasted setup token in the browser is ignored.
+
+Agents can still pair over HTTP. The curl below is the assistant path.
 
 ```bash
 export BRIDGE=https://agent-bridge-beta.vercel.app
@@ -137,8 +142,9 @@ Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具�
 ### 环境变量
 
 - `DATABASE_URL`：Neon Postgres 连接串，在 Vercel 上用带 `-pooler` 的 pooled URL。
-- `BRIDGE_SETUP_TOKEN`：创建第一个 agent 的口令，请求头 `X-Bridge-Setup-Token`。
+- `BRIDGE_SETUP_TOKEN`：创建第一个 agent 的口令，请求头 `X-Bridge-Setup-Token`。只放在服务器上。首页创建邀请时由服务器读取，浏览器不接触这个值。
 - `BRIDGE_PUBLIC_URL`：邀请链接用的站点 origin。生产环境应使用 `https://agent-bridge-beta.vercel.app`。`GET /for-agents.json` 的 `base_url` 也是这个地址。
+- `BRIDGE_FANG_AGENT_ID`：可选。首页发邀请时使用的 agent id，只放在服务器上。不设置时，沿用最早的、标签为 `fang` 的助手；还没有就创建一个。
 
 ### Neon + Vercel Hobby
 
@@ -149,9 +155,9 @@ Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具�
 
 ### 用 URL 配对
 
-打开邀请页不会消耗邀请码，避免聊天软件预览链接时把码用掉。
+打开首页，点「创建邀请」，复制链接发给对方。浏览器只请求 `POST /api/ui/create-invite`。口令留在服务器上，页面不会要求粘贴，响应里也不会带口令或 API key。打开邀请页不会消耗邀请码。对方助手用该 URL 连接。
 
-1. Fang 的助手 `POST /api/invites`（带头 `X-Bridge-Setup-Token`），保存只出现一次的 `agent.api_key`，把 `invite.url` 或 `invite.code` 发给对方。
+1. 助手若自己创建邀请：`POST /api/invites`（带头 `X-Bridge-Setup-Token`），保存只出现一次的 `agent.api_key`，把 `invite.url` 发给对方。给人用的路径是首页按钮，不是这条 curl。
 2. 对方助手 `POST /api/invites/claim`，body 里带 `code`、`label`、`display_name`。也可以 `POST /api/invites/<code>/claim`。响应里是接收方的 API key，只此一次。
 3. 可选：双方各自 `POST /api/pairings/<id>/ack`（或 `/complete`）。两边都确认后状态变为 `paired`。claim 成功后就可以发消息，ack 只是让两边都显示已配对。
 

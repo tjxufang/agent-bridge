@@ -138,6 +138,30 @@ export async function findAgentByApiKey(db: Db, keyHash: string): Promise<Agent 
   return rows[0] ? mapAgent(rows[0]) : null;
 }
 
+export async function findAgentById(db: Db, id: string): Promise<Agent | null> {
+  const rows = await db.query(
+    `SELECT ${AGENT_COLUMNS}
+     FROM agents a
+     JOIN users u ON u.id = a.user_id
+     WHERE a.id = $1`,
+    [id],
+  );
+  return rows[0] ? mapAgent(rows[0]) : null;
+}
+
+export async function findOldestAgentByLabel(db: Db, label: string): Promise<Agent | null> {
+  const rows = await db.query(
+    `SELECT ${AGENT_COLUMNS}
+     FROM agents a
+     JOIN users u ON u.id = a.user_id
+     WHERE a.label = $1
+     ORDER BY a.created_at ASC, a.id ASC
+     LIMIT 1`,
+    [label],
+  );
+  return rows[0] ? mapAgent(rows[0]) : null;
+}
+
 export async function debugCounts(db: Db): Promise<{
   agents: number;
   pairings: number;

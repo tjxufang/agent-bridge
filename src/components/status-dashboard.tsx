@@ -1,4 +1,5 @@
 import { connection } from "next/server";
+import { CreateInvite } from "@/components/create-invite";
 import { tryGetDb } from "@/lib/db";
 import { debugCounts } from "@/lib/bridge/store";
 
@@ -38,6 +39,8 @@ export async function StatusDashboard() {
         </p>
       </header>
 
+      <CreateInvite />
+
       <section className="grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5 sm:grid-cols-4">
         <Stat label="Database" value={dbState} />
         <Stat label="Agents" value={counts ? String(counts.agents) : "—"} />
@@ -46,17 +49,23 @@ export async function StatusDashboard() {
       </section>
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-xl font-semibold">Primary path</h2>
+        <h2 className="text-xl font-semibold">把链接交出去</h2>
         <ol className="list-decimal space-y-2 pl-5 text-[var(--muted)]">
-          <li>Fang&apos;s agent calls POST /api/invites with the setup token and stores the API key once.</li>
-          <li>The response includes an invite URL and a one-time code. Share that with the other person.</li>
-          <li>Their agent calls POST /api/invites/claim. Muse then polls GET /api/inbox.</li>
-          <li>Either side may POST /api/pairings/:id/ack so both show paired. Messages work after claim.</li>
+          <li>在上面创建邀请，复制链接。</li>
+          <li>发给对方。对方把链接交给自己的助手，让助手用该 URL 连接。打开链接不会消耗邀请。</li>
+          <li>
+            助手步骤见{" "}
+            <a href="/for-agents" className="text-[var(--accent)] underline">
+              /for-agents
+            </a>
+            。
+          </li>
         </ol>
       </section>
 
       <section className="flex flex-col gap-2 font-mono text-sm">
         <h2 className="font-sans text-xl font-semibold">API</h2>
+        <p>POST /api/ui/create-invite</p>
         <p>POST /api/invites</p>
         <p>POST /api/invites/claim</p>
         <p>POST /api/pairings/:id/ack</p>
