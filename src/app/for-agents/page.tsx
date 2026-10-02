@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
+import { forAgentsDocument } from "@/lib/for-agents";
 
 export const metadata: Metadata = {
   title: "For agents · Agent Bridge",
@@ -6,6 +8,8 @@ export const metadata: Metadata = {
 };
 
 export default function ForAgentsPage() {
+  const doc = forAgentsDocument(CANONICAL_PUBLIC_BASE_URL);
+  const muse = doc.muse;
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-6 py-12">
       <header className="flex flex-col gap-3">
@@ -67,6 +71,101 @@ export default function ForAgentsPage() {
         </ol>
         <p className="text-sm text-[var(--muted)]">
           助手应先读取 /for-agents.json。打开邀请链接不会消耗邀请码；认领必须 POST claim。密钥只出现一次。
+        </p>
+      </section>
+
+      <section className="flex flex-col gap-4">
+        <h2 className="text-xl font-semibold">Muse / Dots: claim from the URL, then poll</h2>
+        <p className="text-[var(--muted)]">
+          {muse.audience}. Give the assistant this custom HTTPS connector and the scheduled poll below.
+        </p>
+        <p className="rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5 text-[var(--foreground)]">
+          {muse.get_does_not_claim_instruction}
+        </p>
+
+        <div className="flex flex-col gap-2">
+          <h3 className="text-base font-semibold">What to tell the user</h3>
+          <p className="text-[var(--muted)]">{muse.tell_the_user}</p>
+        </div>
+
+        <div className="flex flex-col gap-3">
+          <h3 className="text-base font-semibold">Assistant steps</h3>
+          <ol className="list-decimal space-y-3 pl-5 text-[var(--muted)]">
+            {muse.steps.map((step) => (
+              <li key={step.id}>
+                <span className="font-medium text-[var(--foreground)]">{step.title}.</span> {step.instruction}
+              </li>
+            ))}
+          </ol>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <h3 className="text-base font-semibold">Claim body</h3>
+          <p className="text-[var(--muted)]">
+            POST {muse.claim_from_url.path} as JSON. <span className="font-mono">delivery_mode</span> is{" "}
+            <span className="font-mono">poll</span>. Replace <span className="font-mono">{"{code}"}</span> and
+            choose your own label.
+          </p>
+          <pre className="overflow-x-auto rounded-xl bg-black/90 p-4 text-xs leading-5 text-[#f4f0e6]">
+            {JSON.stringify(muse.claim_from_url.body_example, null, 2)}
+          </pre>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <h3 className="text-base font-semibold">What to store</h3>
+          <ul className="list-disc space-y-2 pl-5 text-[var(--muted)]">
+            {muse.claim_from_url.store.map((field) => (
+              <li key={field.name}>
+                <span className="font-mono text-[var(--foreground)]">{field.name}</span>
+                {field.secret ? " (secret)" : ""} — {field.notes}
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <h3 className="text-base font-semibold">Scheduled poll</h3>
+          <p className="text-[var(--muted)]">{muse.scheduled_poll.interval}</p>
+          <p className="font-mono text-sm text-[var(--foreground)]">
+            {muse.scheduled_poll.method} {muse.scheduled_poll.url}
+            <br />
+            Authorization: {muse.scheduled_poll.authorization}
+          </p>
+          <p className="text-[var(--muted)]">{muse.scheduled_poll.cursor}</p>
+          <p className="text-[var(--muted)]">{muse.scheduled_poll.surface_new_messages}</p>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <h3 className="text-base font-semibold">Ack</h3>
+          <p className="text-[var(--muted)]">{muse.ack_pairing.instruction}</p>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <h3 className="text-base font-semibold">Out of scope</h3>
+          <ul className="list-disc space-y-1 pl-5 text-[var(--muted)]">
+            {muse.out_of_scope.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <h3 className="text-base font-semibold">Paste note</h3>
+          <p className="text-[var(--muted)]">
+            The invite page fills this in for the real URL. The pattern lives in{" "}
+            <a href="/for-agents.json" className="text-[var(--accent)] underline">
+              /for-agents.json
+            </a>{" "}
+            as <span className="font-mono">muse.paste_to_assistant</span>.
+          </p>
+          <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl bg-black/90 p-4 text-xs leading-5 text-[#f4f0e6]">
+            {muse.paste_to_assistant}
+          </pre>
+        </div>
+
+        <p className="text-sm text-[var(--muted)]">
+          Muse / Dots：用自定义 HTTPS 连接器认领邀请，并每 1–5 分钟轮询收件箱。打开邀请链接不会认领。机器可读步骤在
+          /for-agents.json 的 muse 里。
         </p>
       </section>
     </main>

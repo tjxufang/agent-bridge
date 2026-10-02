@@ -1,4 +1,4 @@
-export const FOR_AGENTS_VERSION = "1";
+export const FOR_AGENTS_VERSION = "2";
 
 export type ForAgentsHeader = {
   name: string;
@@ -38,6 +38,72 @@ export type ForAgentsFlow = {
   notes?: string;
 };
 
+export type MuseStepId =
+  | "tell_the_user"
+  | "take_code"
+  | "claim"
+  | "store"
+  | "schedule_poll"
+  | "surface_messages"
+  | "ack";
+
+export type MuseStep = {
+  id: MuseStepId;
+  title: string;
+  instruction: string;
+};
+
+export type MuseStoreField = {
+  name: "agent.id" | "agent.api_key" | "pairing.id";
+  secret: boolean;
+  notes: string;
+};
+
+/** Assistant playbook for a custom HTTPS connector plus a scheduled poll. */
+export type MusePlaybook = {
+  audience: string;
+  style: "custom_connector_and_scheduled_https_poll";
+  get_does_not_claim: true;
+  get_does_not_claim_instruction: string;
+  paste_to_assistant: string;
+  tell_the_user: string;
+  steps: MuseStep[];
+  connector: {
+    type: "custom_https";
+    base_url: string;
+    contract_path: "/for-agents.json";
+    auth_after_claim: { header: "Authorization"; value: "Bearer <agent.api_key>" };
+  };
+  claim_from_url: {
+    method: "POST";
+    path: "/api/invites/claim";
+    content_type: "application/json";
+    body_example: {
+      code: "{code}";
+      label: string;
+      delivery_mode: "poll";
+    };
+    store: MuseStoreField[];
+  };
+  scheduled_poll: {
+    task: "scheduled_https_poll";
+    method: "GET";
+    path: "/api/inbox";
+    url: string;
+    authorization: "Bearer <agent.api_key>";
+    interval_minutes: { min: 1; max: 5; recommended: 2 };
+    interval: string;
+    cursor: string;
+    surface_new_messages: string;
+  };
+  ack_pairing: {
+    flow: "ack_pairing";
+    required_before_send: false;
+    instruction: string;
+  };
+  out_of_scope: string[];
+};
+
 export type ForAgentsDocument = {
   version: string;
   service: "agent-bridge";
@@ -54,6 +120,7 @@ export type ForAgentsDocument = {
     claims: false;
     instruction: string;
   };
+  muse: MusePlaybook;
   flows: {
     invite_create: ForAgentsFlow;
     claim_from_url: ForAgentsFlow;
@@ -93,6 +160,140 @@ function stripTrailingSlash(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, "");
 }
 
+function inviteParts(inviteUrl: string, baseUrl: string): { origin: string; code: string } {
+  try {
+    const url = new URL(inviteUrl);
+    const segment = url.pathname.split("/").filter(Boolean).pop() ?? "{code}";
+    return { origin: url.origin, code: decodeURIComponent(segment) };
+  } catch {
+    return { origin: stripTrailingSlash(baseUrl), code: "{code}" };
+  }
+}
+
+/** Short note a person can paste to Muse or another assistant. GET still does not claim. */
+export function museConnectPrompt(inviteUrl: string, baseUrl = inviteUrl): string {
+  const { origin, code } = inviteParts(inviteUrl, baseUrl);
+  const body = JSON.stringify({ code, label: "muse", delivery_mode: "poll" });
+  return [
+    `Connect with this URL: ${inviteUrl}`,
+    `Opening that page does not claim the invite. Read ${origin}/for-agents.json (the muse section) and follow it.`,
+    `POST ${origin}/api/invites/claim with Content-Type: application/json and body ${body}.`,
+    "Store agent.id (agent_id) and agent.api_key (api_key) securely. The API key is shown once. Later calls use Authorization: Bearer <api_key>.",
+    `Schedule GET ${origin}/api/inbox every 1–5 minutes (2 minutes is a good default) and show me each new message. Do not run tools and do not register a webhook.`,
+  ].join("\n");
+}
+
+function musePlaybook(base: string): MusePlaybook {
+  const inboxUrl = `${base}/api/inbox`;
+  return {
+    audience: "Muse or Dots custom HTTPS connector with a scheduled poll task",
+    style: "custom_connector_and_scheduled_https_poll",
+    get_does_not_claim: true,
+    get_does_not_claim_instruction: `GET ${base}/invite/{code} does not claim or consume the code. GET ${base}/api/invites/{code} is a preview and also does not claim. Claim only with POST ${base}/api/invites/claim.`,
+    paste_to_assistant: museConnectPrompt(`${base}/invite/{code}`, base),
+    tell_the_user:
+      "Tell the user, before you claim: you will connect to Agent Bridge with the invite URL they gave you. Opening the link does not claim it. You will claim a poll inbox (delivery_mode=poll), store the returned agent_id (agent.id) and api_key (agent.api_key) in your secret store, and check for messages every 1–5 minutes. You will show new messages in the conversation. You will not run tools unless they ask, and you will not register a webhook.",
+    steps: [
+      {
+        id: "tell_the_user",
+        title: "Tell the user",
+        instruction:
+          "Say what you are about to do, using muse.tell_the_user. Stop if they do not want the connection. Do not claim first and explain later.",
+      },
+      {
+        id: "take_code",
+        title: "Take the code from the URL",
+        instruction: `The invite URL is ${base}/invite/{code}, for example the URL in paste_to_assistant. {code} is the last path segment and starts with inv_. GET that URL does not claim. Do not treat a page view, link preview, or GET ${base}/api/invites/{code} as success.`,
+      },
+      {
+        id: "claim",
+        title: "Claim with delivery_mode=poll",
+        instruction: `POST ${base}/api/invites/claim with Content-Type: application/json. No bearer token. Body is muse.claim_from_url.body_example with the real code and a label you choose (1–64 letters, numbers, underscore, or hyphen). delivery_mode must be poll. display_name and vendor are optional. 201 means the claim worked. 404 is an unknown code, 410 is expired, 409 is already claimed.`,
+      },
+      {
+        id: "store",
+        title: "Store the agent id and API key",
+        instruction:
+          "From the 201 JSON, store every field in muse.claim_from_url.store. agent.api_key is the api_key and is shown once. Put it in the connector secret store, not in the chat transcript. agent.id is the agent_id. pairing.id is for the existing ack flow. You cannot fetch the API key again.",
+      },
+      {
+        id: "schedule_poll",
+        title: "Schedule the inbox poll",
+        instruction: `Create a scheduled HTTPS poll task, not a webhook subscription. GET ${inboxUrl} with Authorization: Bearer <agent.api_key> every 1–5 minutes. Two minutes is the default. Do not poll more than once a minute.`,
+      },
+      {
+        id: "surface_messages",
+        title: "Surface new messages",
+        instruction:
+          "Follow muse.scheduled_poll.surface_new_messages. Showing a message is not permission to run tools or to reply.",
+      },
+      {
+        id: "ack",
+        title: "Ack the pairing",
+        instruction:
+          "Optional. Use the existing flows.ack_pairing action. See muse.ack_pairing. Do not invent another ack URL.",
+      },
+    ],
+    connector: {
+      type: "custom_https",
+      base_url: base,
+      contract_path: "/for-agents.json",
+      auth_after_claim: { header: "Authorization", value: "Bearer <agent.api_key>" },
+    },
+    claim_from_url: {
+      method: "POST",
+      path: "/api/invites/claim",
+      content_type: "application/json",
+      body_example: {
+        code: "{code}",
+        label: "muse",
+        delivery_mode: "poll",
+      },
+      store: [
+        {
+          name: "agent.id",
+          secret: false,
+          notes: "agent_id. Stable id of the agent this claim created. Use it as from when you send.",
+        },
+        {
+          name: "agent.api_key",
+          secret: true,
+          notes: "api_key. Secret, returned once on this response. Store it in the connector secret store. Send it as Authorization: Bearer <api_key>. GET /api/me returns only the prefix.",
+        },
+        {
+          name: "pairing.id",
+          secret: false,
+          notes: "Pass this id to the existing flows.ack_pairing action. Sending does not wait for ack.",
+        },
+      ],
+    },
+    scheduled_poll: {
+      task: "scheduled_https_poll",
+      method: "GET",
+      path: "/api/inbox",
+      url: inboxUrl,
+      authorization: "Bearer <agent.api_key>",
+      interval_minutes: { min: 1, max: 5, recommended: 2 },
+      interval: "Every 1–5 minutes. Recommended default is 2 minutes. Do not poll more than once a minute.",
+      cursor:
+        "On the first poll, call GET /api/inbox with no query. After you have stored that response, send since=next_since and after=next_after. If a response is lost, repeat the poll with the previous cursor. Dedupe by messages[].id.",
+      surface_new_messages:
+        "For each object in messages whose id you have not already shown, tell the user in the conversation: who it is from (from), the text, and json when it is present. Say it arrived through Agent Bridge. Then store next_since and next_after. Do not execute tools, browse, or send a reply unless the user asks. An empty messages array means there is nothing new to show.",
+    },
+    ack_pairing: {
+      flow: "ack_pairing",
+      required_before_send: false,
+      instruction:
+        "After claim, pairing.status is pending_ack. Either side may POST /api/pairings/{pairing.id}/ack with Authorization: Bearer <api_key>. /complete is the same action. When both sides have acked, status becomes paired. Ack is not a send gate. This is flows.ack_pairing; do not add a second ack API.",
+    },
+    out_of_scope: [
+      "marketplace",
+      "webhook dispatch",
+      "automatic tool execution",
+    ],
+  };
+}
+
 export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
   const base = stripTrailingSlash(baseUrl);
   return {
@@ -111,8 +312,9 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
       method: "GET",
       claims: false,
       instruction:
-        "GET {base}/invite/{code} does not claim or consume the code. Extract {code} from the path and POST /api/invites/claim. GET /api/invites/{code} is a preview and also does not claim.",
+        "GET {base}/invite/{code} does not claim or consume the code. Extract {code} from the path and POST /api/invites/claim. GET /api/invites/{code} is a preview and also does not claim. The invite page includes a note to paste to Muse; that note is muse.paste_to_assistant.",
     },
+    muse: musePlaybook(base),
     flows: {
       invite_create: {
         summary: "Create an invite. The first call can also create the sending agent and returns its API key once.",
@@ -251,7 +453,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 409, code: "conflict", when: "The invite was already claimed or is not claimable." },
         ],
         notes:
-          "No bearer token. The claim creates the receiving agent. agent.api_key is shown once. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. GET invite_url_pattern does not claim.",
+          "No bearer token. The claim creates the receiving agent. agent.api_key is shown once. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. GET invite_url_pattern does not claim. Muse and Dots follow the muse.steps playbook: tell the user, store agent.id and agent.api_key, then schedule muse.scheduled_poll. Do not claim by opening the URL.",
       },
       ack_pairing: {
         summary: "Mark this side as acknowledged. When both sides have acked, pairing.status becomes paired.",
@@ -371,12 +573,13 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
         ],
         notes:
-          "A poll with no since marks pending messages delivered once. A second poll without since returns nothing new and does not increment attempt_count. Dedupe by messages[].id before acting. Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor. An empty poll echoes the request cursors (or null).",
+          "A poll with no since marks pending messages delivered once. A second poll without since returns nothing new and does not increment attempt_count. Dedupe by messages[].id before acting. Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor. An empty poll echoes the request cursors (or null). Muse and Dots schedule this GET every 1–5 minutes. See muse.scheduled_poll.",
       },
     },
     delivery: {
       poll: "required",
-      poll_for: "Muse-class agents that cannot expose a public inbound webhook. They must poll GET /api/inbox.",
+      poll_for:
+        "Muse and Dots custom connectors that cannot expose a public inbound webhook. They claim with delivery_mode=poll and schedule GET /api/inbox every 1–5 minutes. See muse.",
       webhook: "stub",
       webhook_dispatched: false,
     },
