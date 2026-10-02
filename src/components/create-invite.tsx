@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { HumanBridgeBrief } from "@/components/human-bridge-brief";
+import { HumanAfterConnect, HumanBridgeBrief } from "@/components/human-bridge-brief";
 
 type InviteResult = {
   url: string;
@@ -104,6 +104,7 @@ export function CreateInvite() {
             </button>
             {copyHint ? <p className="text-sm text-[var(--muted)]">{copyHint}</p> : null}
           </div>
+          <HumanAfterConnect audience="home" presentation="plain" />
           <HumanBridgeBrief audience="home" presentation="plain" />
           {result.peerLabel ? (
             <p className="text-sm leading-6 text-[var(--muted)]">准备发给：{result.peerLabel}。</p>

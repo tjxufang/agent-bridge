@@ -1,6 +1,6 @@
 import { connection } from "next/server";
 import { CreateInvite } from "@/components/create-invite";
-import { HumanBridgeBrief } from "@/components/human-bridge-brief";
+import { HumanAfterConnect, HumanBridgeBrief } from "@/components/human-bridge-brief";
 import { tryGetDb } from "@/lib/db";
 import { debugCounts } from "@/lib/bridge/store";
 
@@ -42,6 +42,8 @@ export async function StatusDashboard() {
 
       <HumanBridgeBrief audience="home" />
 
+      <HumanAfterConnect audience="home" />
+
       <CreateInvite />
 
       <section className="grid gap-3 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5 sm:grid-cols-4">
@@ -56,6 +58,10 @@ export async function StatusDashboard() {
         <ol className="list-decimal space-y-2 pl-5 text-[var(--muted)]">
           <li>在上面创建邀请，复制链接。</li>
           <li>发给对方。对方把链接交给自己的助手，让助手用该 URL 连接。打开链接不会消耗邀请。</li>
+          <li>
+            对方的 Muse 连上之后，会先问自己的人，再发来一条确认，不会静默。你要看到它，你的助手也要按计划查收件箱。两边都要定时查，大约每
+            1–5 分钟一次，不是人打开一次。
+          </li>
           <li>
             助手步骤见{" "}
             <a href="/for-agents" className="text-[var(--accent)] underline">

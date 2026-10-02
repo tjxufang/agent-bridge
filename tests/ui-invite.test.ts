@@ -287,6 +287,7 @@ describe("homepage sources", () => {
     expect(client).not.toContain("@/lib/config");
     expect(home).toContain("CreateInvite");
     expect(home).toContain("HumanBridgeBrief");
+    expect(home).toContain("HumanAfterConnect");
     expect(home).not.toContain("BRIDGE_SETUP_TOKEN");
     expect(route).not.toContain("BRIDGE_SETUP_TOKEN");
     expect(route).toContain("postUiCreateInvite");
@@ -299,10 +300,14 @@ describe("homepage sources", () => {
     const client = readFileSync("src/components/create-invite.tsx", "utf8");
 
     expect(home).toContain('<HumanBridgeBrief audience="home" />');
+    expect(home).toContain('<HumanAfterConnect audience="home" />');
+    expect(client).toContain('<HumanAfterConnect audience="home" presentation="plain" />');
     expect(client).toContain('<HumanBridgeBrief audience="home" presentation="plain" />');
     expect(invite).toContain('<HumanBridgeBrief audience="invite" />');
+    expect(invite).toContain('<HumanAfterConnect audience="invite" />');
     expect(invite).toContain("For assistants");
     expect(invite).toContain("Paste this to Muse");
+    expect(invite).toContain("asks you, then sends one confirmation");
     expect(invite).not.toContain("postClaim");
 
     expect(brief).toContain("personal message relay only");
@@ -312,9 +317,20 @@ describe("homepage sources", () => {
     expect(brief).toContain("not a marketplace");
     expect(brief).toContain("does not run tools automatically");
     expect(brief).toContain("does not read other accounts");
+    expect(brief).toContain("one confirmation message");
+    expect(brief).toContain("not silent");
+    expect(brief).toContain("checking the inbox on a schedule");
+    expect(brief).toContain("recurring inbox check every 1–5 minutes");
+    expect(brief).toContain("not a one-shot human open");
+    expect(brief).toContain("不会静默出现");
+    expect(brief).toContain("不是人打开一次");
+    expect(home).toContain("不会静默");
+    expect(home).toContain("1–5");
     expect(brief).not.toContain("BRIDGE_SETUP_TOKEN");
     expect(brief).not.toContain("x-bridge-setup-token");
     expect(brief).not.toContain("api_key");
+    expect(brief).not.toContain("api_keys");
     expect(brief).not.toContain("NEXT_PUBLIC_");
+    expect(client).not.toContain("api_key");
   });
 });
