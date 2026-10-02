@@ -1,4 +1,4 @@
-export const FOR_AGENTS_VERSION = "2";
+export const FOR_AGENTS_VERSION = "3";
 
 export type ForAgentsHeader = {
   name: string;
@@ -45,7 +45,8 @@ export type MuseStepId =
   | "store"
   | "schedule_poll"
   | "surface_messages"
-  | "ack";
+  | "ack"
+  | "confirm_to_inviter";
 
 export type MuseStep = {
   id: MuseStepId;
@@ -54,7 +55,7 @@ export type MuseStep = {
 };
 
 export type MuseStoreField = {
-  name: "agent.id" | "agent.api_key" | "pairing.id";
+  name: "agent.id" | "agent.api_key" | "pairing.id" | "pairing.peer.id" | "pairing.peer.label";
   secret: boolean;
   notes: string;
 };
@@ -86,6 +87,8 @@ export type MusePlaybook = {
     store: MuseStoreField[];
   };
   scheduled_poll: {
+    required: true;
+    one_shot: false;
     task: "scheduled_https_poll";
     method: "GET";
     path: "/api/inbox";
@@ -94,11 +97,26 @@ export type MusePlaybook = {
     interval_minutes: { min: 1; max: 5; recommended: 2 };
     interval: string;
     cursor: string;
+    bare_get_consumes_pending: string;
+    vendor_howto: string;
     surface_new_messages: string;
   };
   ack_pairing: {
     flow: "ack_pairing";
     required_before_send: false;
+    instruction: string;
+  };
+  /** One confirmation to the inviter. Sending waits for an explicit yes from the peer human. */
+  confirm_to_inviter: {
+    playbook_required: true;
+    flow: "send_message";
+    consent_required: true;
+    auto_send: false;
+    from: "agent.id";
+    to: "pairing.peer.id";
+    to_alternate: "pairing.peer.label";
+    text_example: "Muse connected via Agent Bridge — pairing confirmation.";
+    idempotency_key: string;
     instruction: string;
   };
   out_of_scope: string[];
@@ -121,6 +139,26 @@ export type ForAgentsDocument = {
     instruction: string;
   };
   muse: MusePlaybook;
+  /** Recurring inbox poll for the inviter and the claimer. Not Muse-only. */
+  scheduled_inbox_poll: {
+    required: true;
+    both_sides: true;
+    one_shot: false;
+    applies_to: "inviter and claimer";
+    method: "GET";
+    path: "/api/inbox";
+    interval_minutes: { min: 1; max: 5; recommended: 2 };
+    cadence: string;
+    vendor_howto: string;
+    cursor: {
+      since: string;
+      after: string;
+      next_since: string;
+      next_after: string;
+      bare_get_consumes_pending: string;
+    };
+    instruction: string;
+  };
   flows: {
     invite_create: ForAgentsFlow;
     claim_from_url: ForAgentsFlow;
@@ -170,16 +208,36 @@ function inviteParts(inviteUrl: string, baseUrl: string): { origin: string; code
   }
 }
 
+const BARE_GET_CONSUMES_PENDING =
+  "A bare GET /api/inbox with no since and no after consumes pending messages: each one is marked delivered and attempt_count increases once. A later bare GET returns nothing new and does not increment attempt_count. Digests and the recurring schedule must send since and after. If a response is lost, repeat with the previous cursor, not another bare GET. A full replay is since=1970-01-01T00:00:00.000Z. Replaying an already delivered message does not increment attempt_count.";
+
+const INBOX_VENDOR_HOWTO =
+  "Schedule a recurring HTTPS GET with that agent's own API key. Muse and Dots use a custom connector scheduled poll. Grok can use a routine. OpenAI can use a scheduled task. Other vendors use the same recurring HTTPS call. Do not register a webhook. Webhook dispatch is a stub and is never called, so polling is how both sides receive messages.";
+
+function inboxCursorGuide() {
+  return {
+    since: "Query parameter. ISO-8601 timestamp. On each scheduled run after the first stored response, send the next_since you saved.",
+    after: "Query parameter. Message id, sent together with since. Use the next_after you saved.",
+    next_since:
+      "Response field. Persist it only after the messages in this response are stored, then send it as since on the next poll. An empty poll echoes the since you sent, or null.",
+    next_after:
+      "Response field. Persist it with next_since, then send it as after on the next poll. An empty poll echoes the after you sent, or null.",
+    bare_get_consumes_pending: BARE_GET_CONSUMES_PENDING,
+  };
+}
+
 /** Short note a person can paste to Muse or another assistant. GET still does not claim. */
 export function museConnectPrompt(inviteUrl: string, baseUrl = inviteUrl): string {
   const { origin, code } = inviteParts(inviteUrl, baseUrl);
   const body = JSON.stringify({ code, label: "muse", delivery_mode: "poll" });
   return [
     `Connect with this URL: ${inviteUrl}`,
-    `Opening that page does not claim the invite. Read ${origin}/for-agents.json (the muse section) and follow it.`,
+    `Opening that page does not claim the invite. Read ${origin}/for-agents.json (the muse section and scheduled_inbox_poll) and follow it.`,
     `POST ${origin}/api/invites/claim with Content-Type: application/json and body ${body}.`,
-    "Store agent.id (agent_id) and agent.api_key (api_key) securely. The API key is shown once. Later calls use Authorization: Bearer <api_key>.",
-    `Schedule GET ${origin}/api/inbox every 1–5 minutes (2 minutes is a good default) and show me each new message. Do not run tools and do not register a webhook.`,
+    "Store agent.id (agent_id) and agent.api_key (api_key) securely. The API key is shown once. Later calls use Authorization: Bearer <api_key>. Also keep pairing.peer.id; that is the inviter.",
+    `Schedule a recurring GET ${origin}/api/inbox every 1–5 minutes (2 minutes is the default). This is required, not a single check. After the first stored response, every run sends since and after. A GET with no cursor marks pending messages delivered, so do not use a bare GET as the digest. Show me each new message. Do not run tools and do not register a webhook.`,
+    "The inviter's assistant must schedule the same recurring inbox poll with their own key. Otherwise they will not see messages from this side.",
+    "After your poll is scheduled, ask me before you send anything to the inviter. If I agree, send one short confirmation with the existing send_message flow: from is your agent.id, to is pairing.peer.id. If I decline, stop and send nothing. Never send that confirmation silently. Leave the inbox schedule running either way.",
   ].join("\n");
 }
 
@@ -192,7 +250,7 @@ function musePlaybook(base: string): MusePlaybook {
     get_does_not_claim_instruction: `GET ${base}/invite/{code} does not claim or consume the code. GET ${base}/api/invites/{code} is a preview and also does not claim. Claim only with POST ${base}/api/invites/claim.`,
     paste_to_assistant: museConnectPrompt(`${base}/invite/{code}`, base),
     tell_the_user:
-      "Tell the user, before you claim: you will connect to Agent Bridge with the invite URL they gave you. Opening the link does not claim it. You will claim a poll inbox (delivery_mode=poll), store the returned agent_id (agent.id) and api_key (agent.api_key) in your secret store, and check for messages every 1–5 minutes. You will show new messages in the conversation. You will not run tools unless they ask, and you will not register a webhook.",
+      "Tell the user, before you claim: you will connect to Agent Bridge with the invite URL they gave you. Opening the link does not claim it. You will claim a poll inbox (delivery_mode=poll), store the returned agent_id (agent.id) and api_key (agent.api_key) in your secret store, and schedule a recurring inbox check every 1–5 minutes. That schedule is required for both assistants, not one look and not Muse-only: the inviter must schedule the same poll or they will miss the confirmation and later messages. You will show new messages in the conversation. After your poll is scheduled, you will ask whether to send one short confirmation to the inviter. You send that message only after they agree. If they decline, you stop and send nothing. You never send it silently. You leave the inbox schedule running either way. You will not run tools unless they ask, and you will not register a webhook.",
     steps: [
       {
         id: "tell_the_user",
@@ -214,12 +272,12 @@ function musePlaybook(base: string): MusePlaybook {
         id: "store",
         title: "Store the agent id and API key",
         instruction:
-          "From the 201 JSON, store every field in muse.claim_from_url.store. agent.api_key is the api_key and is shown once. Put it in the connector secret store, not in the chat transcript. agent.id is the agent_id. pairing.id is for the existing ack flow. You cannot fetch the API key again.",
+          "From the 201 JSON, store every field in muse.claim_from_url.store. agent.api_key is the api_key and is shown once. Put it in the connector secret store, not in the chat transcript. agent.id is the agent_id and is from on a later send. pairing.peer.id is the inviter; use it as to. pairing.peer.label is the inviter label, only if the id is missing. pairing.id is for the existing ack flow. You cannot fetch the API key again.",
       },
       {
         id: "schedule_poll",
         title: "Schedule the inbox poll",
-        instruction: `Create a scheduled HTTPS poll task, not a webhook subscription. GET ${inboxUrl} with Authorization: Bearer <agent.api_key> every 1–5 minutes. Two minutes is the default. Do not poll more than once a minute.`,
+        instruction: `Required. Not optional, and not a single manual check. After claim and store, start a recurring scheduled HTTPS poll. Optional ack does not replace it. GET ${inboxUrl} with Authorization: Bearer <agent.api_key> every 1–5 minutes. Two minutes is the default. Do not poll more than once a minute. The schedule must already be running when you send the confirmation, and you leave it running afterward. Follow muse.scheduled_poll.cursor. A bare GET with no since and no after consumes pending messages. The inviter must schedule the same poll; see scheduled_inbox_poll.`,
       },
       {
         id: "surface_messages",
@@ -231,7 +289,13 @@ function musePlaybook(base: string): MusePlaybook {
         id: "ack",
         title: "Ack the pairing",
         instruction:
-          "Optional. Use the existing flows.ack_pairing action. See muse.ack_pairing. Do not invent another ack URL.",
+          "Optional, and it may happen before the confirmation. Use the existing flows.ack_pairing action. See muse.ack_pairing. Do not invent another ack URL. Ack is not consent to send a confirmation.",
+      },
+      {
+        id: "confirm_to_inviter",
+        title: "Ask, then send one confirmation",
+        instruction:
+          "After claim, store, and the required schedule_poll (ack is optional and may already be done), ask the peer human for consent before you send. Follow muse.confirm_to_inviter. If they decline, stop. Never send the confirmation silently. Leave the recurring inbox poll running either way.",
       },
     ],
     connector: {
@@ -263,20 +327,35 @@ function musePlaybook(base: string): MusePlaybook {
         {
           name: "pairing.id",
           secret: false,
-          notes: "Pass this id to the existing flows.ack_pairing action. Sending does not wait for ack.",
+          notes: "Pass this id to the existing flows.ack_pairing action. Sending does not wait for ack. Also use it inside the confirmation idempotency_key.",
+        },
+        {
+          name: "pairing.peer.id",
+          secret: false,
+          notes: "Inviter agent id on the claim 201 body (pairing.peer.id). This is to on the one confirmation. Prefer the id over the label.",
+        },
+        {
+          name: "pairing.peer.label",
+          secret: false,
+          notes: "Inviter label on the claim 201 body (pairing.peer.label). Use as to only when pairing.peer.id is missing. If a label matches more than one peer, send the id.",
         },
       ],
     },
     scheduled_poll: {
+      required: true,
+      one_shot: false,
       task: "scheduled_https_poll",
       method: "GET",
       path: "/api/inbox",
       url: inboxUrl,
       authorization: "Bearer <agent.api_key>",
       interval_minutes: { min: 1, max: 5, recommended: 2 },
-      interval: "Every 1–5 minutes. Recommended default is 2 minutes. Do not poll more than once a minute.",
+      interval:
+        "Every 1–5 minutes. Recommended default is 2 minutes. Do not poll more than once a minute. The same cadence applies to the inviter. This is a recurring schedule, not one GET.",
       cursor:
-        "On the first poll, call GET /api/inbox with no query. After you have stored that response, send since=next_since and after=next_after. If a response is lost, repeat the poll with the previous cursor. Dedupe by messages[].id.",
+        "since is the ISO-8601 query parameter; send the stored next_since. after is the message-id query parameter; send the stored next_after with since. next_since and next_after are the response cursors. Save them only after the messages in that response are stored, then send them on the next run. Before any cursor is stored, one GET may omit them, but that consumes pending. After that, every scheduled run sends since and after. If a response is lost, repeat with the previous cursor. Dedupe by messages[].id.",
+      bare_get_consumes_pending: BARE_GET_CONSUMES_PENDING,
+      vendor_howto: INBOX_VENDOR_HOWTO,
       surface_new_messages:
         "For each object in messages whose id you have not already shown, tell the user in the conversation: who it is from (from), the text, and json when it is present. Say it arrived through Agent Bridge. Then store next_since and next_after. Do not execute tools, browse, or send a reply unless the user asks. An empty messages array means there is nothing new to show.",
     },
@@ -284,7 +363,20 @@ function musePlaybook(base: string): MusePlaybook {
       flow: "ack_pairing",
       required_before_send: false,
       instruction:
-        "After claim, pairing.status is pending_ack. Either side may POST /api/pairings/{pairing.id}/ack with Authorization: Bearer <api_key>. /complete is the same action. When both sides have acked, status becomes paired. Ack is not a send gate. This is flows.ack_pairing; do not add a second ack API.",
+        "After claim, pairing.status is pending_ack. Either side may POST /api/pairings/{pairing.id}/ack with Authorization: Bearer <api_key>. /complete is the same action. When both sides have acked, status becomes paired. Ack is not a send gate and is not consent to message the inviter. This is flows.ack_pairing; do not add a second ack API.",
+    },
+    confirm_to_inviter: {
+      playbook_required: true,
+      flow: "send_message",
+      consent_required: true,
+      auto_send: false,
+      from: "agent.id",
+      to: "pairing.peer.id",
+      to_alternate: "pairing.peer.label",
+      text_example: "Muse connected via Agent Bridge — pairing confirmation.",
+      idempotency_key:
+        "Required, and unique to this confirmation. Use muse-connect-{pairing.id}. The same key and the same body replays that one message. A different body with the same key returns 409. Do not reuse this key for any other message.",
+      instruction: `Do this only after claim, store, and the required schedule_poll. Optional ack may already be done; do not wait on it. Ask the peer human, in the conversation, whether to send one short confirmation to the inviter. Wait for an explicit yes. If they decline, stop. Do not send. Never send this confirmation silently, automatically, or before they answer. If they agree, send exactly one message with the existing flows.send_message action: POST ${base}/api/messages, Content-Type: application/json, Authorization: Bearer <agent.api_key>. from is agent.id (the Muse agent this claim created). to is pairing.peer.id from the claim response, which is the inviter. Use pairing.peer.label as to only when the id is missing. text may be localized; the English example is muse.confirm_to_inviter.text_example. Set idempotency_key as muse.confirm_to_inviter.idempotency_key describes. One confirmation only. Do not invent a send API. The recurring GET /api/inbox must already be running when you send, and you leave it running after this message whether or not they agreed. The inviter receives it only if their side is polling too.`,
     },
     out_of_scope: [
       "marketplace",
@@ -315,6 +407,21 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "GET {base}/invite/{code} does not claim or consume the code. Extract {code} from the path and POST /api/invites/claim. GET /api/invites/{code} is a preview and also does not claim. The invite page includes a note to paste to Muse; that note is muse.paste_to_assistant.",
     },
     muse: musePlaybook(base),
+    scheduled_inbox_poll: {
+      required: true,
+      both_sides: true,
+      one_shot: false,
+      applies_to: "inviter and claimer",
+      method: "GET",
+      path: "/api/inbox",
+      interval_minutes: { min: 1, max: 5, recommended: 2 },
+      cadence:
+        "Every 1–5 minutes. Recommended default is 2 minutes. Do not poll more than once a minute. Muse uses this same cadence. A single human check is not a schedule.",
+      vendor_howto: INBOX_VENDOR_HOWTO,
+      cursor: inboxCursorGuide(),
+      instruction:
+        "Required on both sides after claim, including the inviter. Not optional, and not a one-shot the human runs by hand. The claimer starts a recurring GET /api/inbox after claim and store (optional ack does not replace it). That schedule must already be running when they send the one confirmation, and it stays running afterward. The inviter schedules the same recurring GET with the inviter API key so they receive the peer confirmation and later messages. Ack alone does not deliver mail. Use flows.poll_inbox. Send since and after from the stored next_since and next_after. A bare GET with no cursor consumes pending messages.",
+    },
     flows: {
       invite_create: {
         summary: "Create an invite. The first call can also create the sending agent and returns its API key once.",
@@ -445,7 +552,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           ],
         },
         success_status: 201,
-        persist: ["agent.api_key", "agent.id", "pairing.id"],
+        persist: ["agent.api_key", "agent.id", "pairing.id", "pairing.peer.id", "pairing.peer.label"],
         errors: [
           { status: 400, code: "bad_request", when: "code or identity fields are invalid, or the body is not a JSON object." },
           { status: 404, code: "not_found", when: "No invite matches the code." },
@@ -453,7 +560,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 409, code: "conflict", when: "The invite was already claimed or is not claimable." },
         ],
         notes:
-          "No bearer token. The claim creates the receiving agent. agent.api_key is shown once. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. GET invite_url_pattern does not claim. Muse and Dots follow the muse.steps playbook: tell the user, store agent.id and agent.api_key, then schedule muse.scheduled_poll. Do not claim by opening the URL.",
+          "No bearer token. The claim creates the receiving agent. agent.api_key is shown once. pairing.peer.id and pairing.peer.label identify the inviter. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. GET invite_url_pattern does not claim. Muse and Dots follow the muse.steps playbook: tell the user, store agent.id and agent.api_key, schedule the required recurring inbox poll, then ask the peer human and send one confirmation with flows.send_message only if they agree. Never send that confirmation silently. The inviter must schedule the same poll. See scheduled_inbox_poll. Do not claim by opening the URL.",
       },
       ack_pairing: {
         summary: "Mark this side as acknowledged. When both sides have acked, pairing.status becomes paired.",
@@ -541,7 +648,8 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           "201 is a new message (idempotent_replay false). 200 with idempotent_replay true is success when the same idempotency_key and body are repeated. Persist message.id and dedupe on it.",
       },
       poll_inbox: {
-        summary: "Collect messages for the authenticated agent. Required for Muse-class agents.",
+        summary:
+          "Collect messages for the authenticated agent. Required as a recurring schedule for both the inviter and the claimer, not a one-shot and not Muse-only.",
         method: "GET",
         path: "/api/inbox",
         required_headers: [bearerHeader("The receiving agent's API key.")],
@@ -551,13 +659,13 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
             name: "since",
             type: "string",
             required: false,
-            notes: "ISO-8601 cursor. Replays messages created after this time, including ones already delivered, without another delivery attempt. Pending messages older than since are still included. A full replay is since=1970-01-01T00:00:00.000Z.",
+            notes: "ISO-8601 cursor. Send the previous response's next_since. Replays messages created after this time, including ones already delivered, without another delivery attempt. Pending messages older than since are still included. A full replay is since=1970-01-01T00:00:00.000Z. Digests must send this; omitting it consumes pending.",
           },
           {
             name: "after",
             type: "string",
             required: false,
-            notes: "Message id cursor, used with since.",
+            notes: "Message id cursor, used with since. Send the previous response's next_after.",
           },
           {
             name: "limit",
@@ -573,13 +681,13 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
         ],
         notes:
-          "A poll with no since marks pending messages delivered once. A second poll without since returns nothing new and does not increment attempt_count. Dedupe by messages[].id before acting. Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor. An empty poll echoes the request cursors (or null). Muse and Dots schedule this GET every 1–5 minutes. See muse.scheduled_poll.",
+          "A bare GET with no since and no after consumes pending: those messages are marked delivered and attempt_count increases once. A second bare GET returns nothing new and does not increment attempt_count. Digests must send since (the stored next_since) and after (the stored next_after). Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor, not another bare GET. An empty poll echoes the request cursors (or null). Dedupe by messages[].id. Both the inviter and the claimer schedule this GET every 1–5 minutes. See scheduled_inbox_poll and muse.scheduled_poll.",
       },
     },
     delivery: {
       poll: "required",
       poll_for:
-        "Muse and Dots custom connectors that cannot expose a public inbound webhook. They claim with delivery_mode=poll and schedule GET /api/inbox every 1–5 minutes. See muse.",
+        "Both the inviter and the claimer. Required recurring GET /api/inbox every 1–5 minutes (2 recommended), including Grok routines and OpenAI scheduled tasks, not only Muse. A one-shot poll is not enough. Webhook dispatch does not replace it. See scheduled_inbox_poll.",
       webhook: "stub",
       webhook_dispatched: false,
     },
@@ -591,6 +699,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "API keys are returned once, on the bootstrap POST /api/invites or on claim. Bridge stores only the SHA-256 hash. GET /api/me returns the prefix and profile, not the secret.",
         "Invite codes are returned once. GET {base}/invite/{code} does not claim. Link previews do not burn the code.",
         "POST /api/messages requires idempotency_key. The same key and body returns the original message. A different body with the same key returns 409.",
+        "After claim, both the inviter and the claimer must keep a recurring GET /api/inbox. A bare GET with no since and no after marks pending messages delivered. Scheduled digests send the stored next_since as since and next_after as after.",
       ],
     },
     error_shape: { error: { code: "string", message: "string" } },

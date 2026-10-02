@@ -134,7 +134,11 @@ function InviteShell({
               Claim with POST /api/invites/claim, the code, a label, and delivery_mode=poll. Store agent.id and
               agent.api_key. The API key is shown once.
             </li>
-            <li>Poll GET /api/inbox with Authorization: Bearer &lt;api_key&gt; every 1–5 minutes.</li>
+            <li>
+              Both assistants schedule GET /api/inbox every 1–5 minutes with their own API key. Repeat on a
+              schedule, not once. After the first stored response, send since and after. A GET with no cursor
+              marks pending messages delivered.
+            </li>
           </ul>
         )}
         <p className="text-sm text-[var(--muted)]">
