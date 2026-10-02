@@ -1,0 +1,673 @@
+import type { Db, Row } from "@/lib/db";
+
+export type DeliveryMode = "poll" | "webhook";
+export type PairingStatus = "pending_ack" | "paired" | "revoked";
+export type DeliveryStatus = "pending" | "delivered" | "failed";
+
+export type Agent = {
+  id: string;
+  userId: string;
+  displayName: string;
+  label: string;
+  vendor: string | null;
+  deliveryMode: DeliveryMode;
+  webhookUrl: string | null;
+  apiKeyPrefix: string;
+  createdAt: string;
+};
+
+export type Pairing = {
+  id: string;
+  status: PairingStatus;
+  agentAId: string;
+  agentBId: string;
+  youAcked: boolean;
+  peerAcked: boolean;
+  createdAt: string;
+  pairedAt: string | null;
+  peer: {
+    id: string;
+    label: string;
+    vendor: string | null;
+    deliveryMode: DeliveryMode;
+  };
+};
+
+export type Delivery = {
+  status: DeliveryStatus;
+  mode: DeliveryMode;
+  attemptCount: number;
+  deliveredAt: string | null;
+  lastAttemptAt: string | null;
+  lastError: string | null;
+};
+
+export type DeliveryAttempt = Delivery & {
+  id: string;
+  createdAt: string;
+};
+
+export type Message = {
+  id: string;
+  from: string;
+  to: string;
+  text: string;
+  json: unknown;
+  idempotencyKey: string;
+  ts: string | null;
+  createdAt: string;
+  delivery: Delivery;
+};
+
+export type InvitePreview = {
+  status: "open" | "claimed" | "expired";
+  expiresAt: string;
+  inviter: { label: string; displayName: string };
+};
+
+function asString(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value instanceof Date) return value.toISOString();
+  if (value == null) return "";
+  return String(value);
+}
+
+function asIso(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date) return value.toISOString();
+  const date = new Date(String(value));
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
+}
+
+function asInt(value: unknown): number {
+  if (typeof value === "number") return value;
+  return Number(value);
+}
+
+function asJson(value: unknown): unknown {
+  if (value == null) return null;
+  if (typeof value === "string") {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  return value;
+}
+
+function asMode(value: unknown): DeliveryMode {
+  return value === "webhook" ? "webhook" : "poll";
+}
+
+function mapAgent(row: Row): Agent {
+  return {
+    id: asString(row.id),
+    userId: asString(row.user_id),
+    displayName: asString(row.display_name),
+    label: asString(row.label),
+    vendor: row.vendor == null ? null : asString(row.vendor),
+    deliveryMode: asMode(row.delivery_mode),
+    webhookUrl: row.webhook_url == null ? null : asString(row.webhook_url),
+    apiKeyPrefix: asString(row.api_key_prefix),
+    createdAt: asIso(row.created_at) ?? new Date(0).toISOString(),
+  };
+}
+
+const AGENT_COLUMNS = `
+  a.id, a.user_id, a.label, a.vendor, a.delivery_mode, a.webhook_url,
+  a.api_key_prefix, a.created_at, u.display_name
+`;
+
+export async function countAgents(db: Db): Promise<number> {
+  const rows = await db.query<{ count: number | string }>(
+    `SELECT count(*)::int AS count FROM agents`,
+  );
+  return asInt(rows[0]?.count ?? 0);
+}
+
+export async function findAgentByApiKey(db: Db, keyHash: string): Promise<Agent | null> {
+  const rows = await db.query(
+    `SELECT ${AGENT_COLUMNS}
+     FROM agents a
+     JOIN users u ON u.id = a.user_id
+     WHERE a.api_key_hash = $1`,
+    [keyHash],
+  );
+  return rows[0] ? mapAgent(rows[0]) : null;
+}
+
+export async function debugCounts(db: Db): Promise<{
+  agents: number;
+  pairings: number;
+  messages: number;
+  pending: number;
+}> {
+  const rows = await db.query(
+    `SELECT
+       (SELECT count(*)::int FROM agents) AS agents,
+       (SELECT count(*)::int FROM pairings) AS pairings,
+       (SELECT count(*)::int FROM messages) AS messages,
+       (SELECT count(*)::int FROM delivery_attempts WHERE status = 'pending') AS pending`,
+  );
+  const row = rows[0] ?? {};
+  return {
+    agents: asInt(row.agents ?? 0),
+    pairings: asInt(row.pairings ?? 0),
+    messages: asInt(row.messages ?? 0),
+    pending: asInt(row.pending ?? 0),
+  };
+}
+
+export async function createAgentAndInvite(
+  db: Db,
+  input: {
+    displayName: string;
+    label: string;
+    vendor: string | null;
+    deliveryMode: DeliveryMode;
+    webhookUrl: string | null;
+    apiKeyHash: string;
+    apiKeyPrefix: string;
+    codeHash: string;
+    codePrefix: string;
+    expiresAt: string;
+  },
+): Promise<{ agentId: string; expiresAt: string }> {
+  const rows = await db.query(
+    `WITH new_user AS (
+       INSERT INTO users (display_name) VALUES ($1) RETURNING id
+     ),
+     new_agent AS (
+       INSERT INTO agents (
+         user_id, label, vendor, delivery_mode, webhook_url, api_key_hash, api_key_prefix
+       )
+       SELECT id, $2, $3, $4, $5, $6, $7 FROM new_user
+       RETURNING id
+     ),
+     inv AS (
+       INSERT INTO invites (code_hash, code_prefix, created_by_agent_id, expires_at)
+       SELECT $8, $9, id, $10::timestamptz FROM new_agent
+       RETURNING expires_at
+     )
+     SELECT new_agent.id AS agent_id, inv.expires_at
+     FROM new_agent, inv`,
+    [
+      input.displayName,
+      input.label,
+      input.vendor,
+      input.deliveryMode,
+      input.webhookUrl,
+      input.apiKeyHash,
+      input.apiKeyPrefix,
+      input.codeHash,
+      input.codePrefix,
+      input.expiresAt,
+    ],
+  );
+  return {
+    agentId: asString(rows[0]?.agent_id),
+    expiresAt: asIso(rows[0]?.expires_at) ?? input.expiresAt,
+  };
+}
+
+export async function createInvite(
+  db: Db,
+  input: {
+    agentId: string;
+    codeHash: string;
+    codePrefix: string;
+    expiresAt: string;
+  },
+): Promise<{ expiresAt: string }> {
+  const rows = await db.query(
+    `INSERT INTO invites (code_hash, code_prefix, created_by_agent_id, expires_at)
+     VALUES ($1, $2, $3, $4::timestamptz)
+     RETURNING expires_at`,
+    [input.codeHash, input.codePrefix, input.agentId, input.expiresAt],
+  );
+  return { expiresAt: asIso(rows[0]?.expires_at) ?? input.expiresAt };
+}
+
+export async function previewInvite(db: Db, codeHash: string): Promise<InvitePreview | null> {
+  const rows = await db.query(
+    `SELECT i.expires_at, i.claimed_at, a.label AS inviter_label, u.display_name
+     FROM invites i
+     JOIN agents a ON a.id = i.created_by_agent_id
+     JOIN users u ON u.id = a.user_id
+     WHERE i.code_hash = $1`,
+    [codeHash],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const expiresAt = asIso(row.expires_at) ?? new Date(0).toISOString();
+  const claimed = row.claimed_at != null;
+  const expired = new Date(expiresAt).getTime() <= Date.now();
+  return {
+    status: claimed ? "claimed" : expired ? "expired" : "open",
+    expiresAt,
+    inviter: {
+      label: asString(row.inviter_label),
+      displayName: asString(row.display_name),
+    },
+  };
+}
+
+export type ClaimResult =
+  | {
+      ok: true;
+      agentId: string;
+      pairingId: string;
+      status: PairingStatus;
+      inviterAgentId: string;
+      inviterLabel: string;
+    }
+  | { ok: false; reason: "missing" | "expired" | "claimed" | "unclaimable" };
+
+export async function claimInvite(
+  db: Db,
+  input: {
+    codeHash: string;
+    displayName: string;
+    label: string;
+    vendor: string | null;
+    deliveryMode: DeliveryMode;
+    webhookUrl: string | null;
+    apiKeyHash: string;
+    apiKeyPrefix: string;
+  },
+): Promise<ClaimResult> {
+  const rows = await db.query(
+    `SELECT * FROM bridge_claim_invite($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      input.codeHash,
+      input.displayName,
+      input.label,
+      input.vendor,
+      input.deliveryMode,
+      input.webhookUrl,
+      input.apiKeyHash,
+      input.apiKeyPrefix,
+    ],
+  );
+  const row = rows[0];
+  if (row?.agent_id) {
+    return {
+      ok: true,
+      agentId: asString(row.agent_id),
+      pairingId: asString(row.pairing_id),
+      status: (asString(row.pairing_status) || "pending_ack") as PairingStatus,
+      inviterAgentId: asString(row.inviter_agent_id),
+      inviterLabel: asString(row.inviter_label),
+    };
+  }
+
+  const existing = await db.query(
+    `SELECT claimed_at, expires_at FROM invites WHERE code_hash = $1`,
+    [input.codeHash],
+  );
+  const invite = existing[0];
+  if (!invite) return { ok: false, reason: "missing" };
+  if (invite.claimed_at != null) return { ok: false, reason: "claimed" };
+  const expiresAt = asIso(invite.expires_at);
+  if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) {
+    return { ok: false, reason: "expired" };
+  }
+  return { ok: false, reason: "unclaimable" };
+}
+
+function mapPairing(row: Row, viewerId: string): Pairing {
+  const agentAId = asString(row.agent_a_id);
+  const youAreA = agentAId === viewerId;
+  return {
+    id: asString(row.id),
+    status: asString(row.status) as PairingStatus,
+    agentAId,
+    agentBId: asString(row.agent_b_id),
+    youAcked: (youAreA ? row.a_acked_at : row.b_acked_at) != null,
+    peerAcked: (youAreA ? row.b_acked_at : row.a_acked_at) != null,
+    createdAt: asIso(row.created_at) ?? new Date(0).toISOString(),
+    pairedAt: asIso(row.paired_at),
+    peer: {
+      id: asString(row.peer_id),
+      label: asString(row.peer_label),
+      vendor: row.peer_vendor == null ? null : asString(row.peer_vendor),
+      deliveryMode: asMode(row.peer_delivery_mode),
+    },
+  };
+}
+
+const PAIRING_SELECT = `
+  SELECT
+    p.id, p.status, p.agent_a_id, p.agent_b_id, p.a_acked_at, p.b_acked_at,
+    p.created_at, p.paired_at,
+    peer.id AS peer_id,
+    peer.label AS peer_label,
+    peer.vendor AS peer_vendor,
+    peer.delivery_mode AS peer_delivery_mode
+  FROM pairings p
+  JOIN agents peer
+    ON peer.id = CASE WHEN p.agent_a_id = $1 THEN p.agent_b_id ELSE p.agent_a_id END
+`;
+
+export async function listPairings(db: Db, agentId: string): Promise<Pairing[]> {
+  const rows = await db.query(
+    `${PAIRING_SELECT}
+     WHERE p.agent_a_id = $1 OR p.agent_b_id = $1
+     ORDER BY p.created_at ASC, p.id ASC`,
+    [agentId],
+  );
+  return rows.map((row) => mapPairing(row, agentId));
+}
+
+export async function getPairing(db: Db, agentId: string, pairingId: string): Promise<Pairing | null> {
+  const rows = await db.query(
+    `${PAIRING_SELECT}
+     WHERE p.id = $2 AND (p.agent_a_id = $1 OR p.agent_b_id = $1)`,
+    [agentId, pairingId],
+  );
+  return rows[0] ? mapPairing(rows[0], agentId) : null;
+}
+
+export async function ackPairing(db: Db, agentId: string, pairingId: string): Promise<Pairing | null> {
+  const rows = await db.query(
+    `UPDATE pairings
+     SET
+       a_acked_at = CASE
+         WHEN agent_a_id = $2 THEN COALESCE(a_acked_at, now())
+         ELSE a_acked_at
+       END,
+       b_acked_at = CASE
+         WHEN agent_b_id = $2 THEN COALESCE(b_acked_at, now())
+         ELSE b_acked_at
+       END,
+       status = CASE
+         WHEN (
+           CASE WHEN agent_a_id = $2 THEN COALESCE(a_acked_at, now()) ELSE a_acked_at END
+         ) IS NOT NULL
+          AND (
+           CASE WHEN agent_b_id = $2 THEN COALESCE(b_acked_at, now()) ELSE b_acked_at END
+         ) IS NOT NULL
+         THEN 'paired'
+         ELSE status
+       END,
+       paired_at = CASE
+         WHEN (
+           CASE WHEN agent_a_id = $2 THEN COALESCE(a_acked_at, now()) ELSE a_acked_at END
+         ) IS NOT NULL
+          AND (
+           CASE WHEN agent_b_id = $2 THEN COALESCE(b_acked_at, now()) ELSE b_acked_at END
+         ) IS NOT NULL
+         THEN COALESCE(paired_at, now())
+         ELSE paired_at
+       END
+     WHERE id = $1
+       AND status <> 'revoked'
+       AND (agent_a_id = $2 OR agent_b_id = $2)
+     RETURNING id`,
+    [pairingId, agentId],
+  );
+  if (!rows[0]) return null;
+  return getPairing(db, agentId, pairingId);
+}
+
+export async function findPeer(
+  db: Db,
+  agentId: string,
+  ref: string,
+): Promise<{ peerId: string; pairingId: string; deliveryMode: DeliveryMode } | "ambiguous" | null> {
+  const rows = await db.query(
+    `SELECT
+       p.id AS pairing_id,
+       CASE WHEN p.agent_a_id = $1 THEN p.agent_b_id ELSE p.agent_a_id END AS peer_id,
+       peer.label AS peer_label,
+       peer.delivery_mode AS peer_delivery_mode
+     FROM pairings p
+     JOIN agents peer
+       ON peer.id = CASE WHEN p.agent_a_id = $1 THEN p.agent_b_id ELSE p.agent_a_id END
+     WHERE (p.agent_a_id = $1 OR p.agent_b_id = $1)
+       AND p.status <> 'revoked'
+       AND (
+         lower(peer.id::text) = lower($2)
+         OR peer.label = $2
+       )`,
+    [agentId, ref],
+  );
+  if (rows.length === 0) return null;
+  if (rows.length > 1) return "ambiguous";
+  const row = rows[0];
+  return {
+    peerId: asString(row.peer_id),
+    pairingId: asString(row.pairing_id),
+    deliveryMode: asMode(row.peer_delivery_mode),
+  };
+}
+
+function mapDelivery(row: Row): Delivery {
+  return {
+    status: asString(row.delivery_status ?? row.status) as DeliveryStatus,
+    mode: asMode(row.delivery_mode ?? row.mode),
+    attemptCount: asInt(row.attempt_count),
+    deliveredAt: asIso(row.delivered_at),
+    lastAttemptAt: asIso(row.last_attempt_at),
+    lastError: row.last_error == null ? null : asString(row.last_error),
+  };
+}
+
+function mapMessage(row: Row): Message {
+  return {
+    id: asString(row.id),
+    from: asString(row.from_agent_id),
+    to: asString(row.to_agent_id),
+    text: asString(row.body),
+    json: asJson(row.payload),
+    idempotencyKey: asString(row.idempotency_key),
+    ts: asIso(row.client_ts),
+    createdAt: asIso(row.created_at) ?? new Date(0).toISOString(),
+    delivery: mapDelivery(row),
+  };
+}
+
+export type SendResult =
+  | { ok: true; message: Message; replay: boolean }
+  | { ok: false; reason: "conflict"; message: Message };
+
+export async function sendMessage(
+  db: Db,
+  input: {
+    pairingId: string;
+    fromAgentId: string;
+    toAgentId: string;
+    text: string;
+    payload: unknown;
+    idempotencyKey: string;
+    clientTs: string | null;
+    deliveryMode: DeliveryMode;
+  },
+): Promise<SendResult> {
+  const rows = await db.query(
+    `WITH ins AS (
+       INSERT INTO messages (
+         pairing_id, from_agent_id, to_agent_id, body, payload, idempotency_key, client_ts
+       )
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::timestamptz)
+       ON CONFLICT (from_agent_id, idempotency_key) DO NOTHING
+       RETURNING
+         id, pairing_id, from_agent_id, to_agent_id, body, payload, idempotency_key,
+         client_ts, created_at, true AS inserted
+     ),
+     existing AS (
+       SELECT
+         id, pairing_id, from_agent_id, to_agent_id, body, payload, idempotency_key,
+         client_ts, created_at, false AS inserted
+       FROM messages
+       WHERE from_agent_id = $2
+         AND idempotency_key = $6
+         AND NOT EXISTS (SELECT 1 FROM ins)
+     ),
+     chosen AS (
+       SELECT * FROM ins
+       UNION ALL
+       SELECT * FROM existing
+     ),
+     attempt AS (
+       INSERT INTO delivery_attempts (message_id, to_agent_id, mode, status, attempt_count)
+       SELECT chosen.id, chosen.to_agent_id, $8, 'pending', 0
+       FROM chosen
+       WHERE chosen.inserted IS TRUE
+       RETURNING
+         message_id, mode, status, attempt_count, delivered_at, last_attempt_at, last_error
+     )
+     SELECT
+       chosen.id,
+       chosen.from_agent_id,
+       chosen.to_agent_id,
+       chosen.body,
+       chosen.payload,
+       chosen.idempotency_key,
+       chosen.client_ts,
+       chosen.created_at,
+       chosen.inserted,
+       COALESCE(attempt.status, d.status) AS delivery_status,
+       COALESCE(attempt.mode, d.mode) AS delivery_mode,
+       COALESCE(attempt.attempt_count, d.attempt_count) AS attempt_count,
+       COALESCE(attempt.delivered_at, d.delivered_at) AS delivered_at,
+       COALESCE(attempt.last_attempt_at, d.last_attempt_at) AS last_attempt_at,
+       COALESCE(attempt.last_error, d.last_error) AS last_error
+     FROM chosen
+     LEFT JOIN attempt ON attempt.message_id = chosen.id
+     LEFT JOIN delivery_attempts d
+       ON d.message_id = chosen.id AND d.to_agent_id = chosen.to_agent_id`,
+    [
+      input.pairingId,
+      input.fromAgentId,
+      input.toAgentId,
+      input.text,
+      input.payload == null ? null : JSON.stringify(input.payload),
+      input.idempotencyKey,
+      input.clientTs,
+      input.deliveryMode,
+    ],
+  );
+  const row = rows[0];
+  if (!row) {
+    throw new Error("Message insert returned no row");
+  }
+  const message = mapMessage(row);
+  const inserted = row.inserted === true || row.inserted === "t" || row.inserted === "true";
+  if (!inserted) {
+    return { ok: false, reason: "conflict", message };
+  }
+  return { ok: true, message, replay: false };
+}
+
+export async function pollInbox(
+  db: Db,
+  input: { agentId: string; since: string | null; afterId: string | null; limit: number },
+): Promise<Message[]> {
+  const rows = await db.query(
+    `WITH picked AS (
+       SELECT m.id, m.created_at
+       FROM messages m
+       JOIN delivery_attempts d
+         ON d.message_id = m.id
+        AND d.to_agent_id = m.to_agent_id
+       WHERE m.to_agent_id = $1
+         AND (
+           d.status = 'pending'
+           OR (
+             $2::timestamptz IS NOT NULL
+             AND (
+               m.created_at > $2::timestamptz
+               OR (
+                 $4::uuid IS NOT NULL
+                 AND m.created_at = $2::timestamptz
+                 AND m.id > $4::uuid
+               )
+             )
+           )
+         )
+       ORDER BY m.created_at ASC, m.id ASC
+       LIMIT $3
+     ),
+     marked AS (
+       UPDATE delivery_attempts d
+       SET status = 'delivered',
+           attempt_count = d.attempt_count + 1,
+           last_attempt_at = now(),
+           delivered_at = COALESCE(d.delivered_at, now()),
+           mode = 'poll'
+       FROM picked
+       WHERE d.message_id = picked.id
+         AND d.to_agent_id = $1
+         AND d.status = 'pending'
+       RETURNING
+         d.message_id, d.status, d.mode, d.attempt_count, d.delivered_at,
+         d.last_attempt_at, d.last_error
+     )
+     SELECT
+       m.id,
+       m.from_agent_id,
+       m.to_agent_id,
+       m.body,
+       m.payload,
+       m.idempotency_key,
+       m.client_ts,
+       m.created_at,
+       COALESCE(marked.status, d.status) AS delivery_status,
+       COALESCE(marked.mode, d.mode) AS delivery_mode,
+       COALESCE(marked.attempt_count, d.attempt_count) AS attempt_count,
+       COALESCE(marked.delivered_at, d.delivered_at) AS delivered_at,
+       COALESCE(marked.last_attempt_at, d.last_attempt_at) AS last_attempt_at,
+       COALESCE(marked.last_error, d.last_error) AS last_error
+     FROM picked
+     JOIN messages m ON m.id = picked.id
+     JOIN delivery_attempts d ON d.message_id = m.id AND d.to_agent_id = $1
+     LEFT JOIN marked ON marked.message_id = m.id
+     ORDER BY m.created_at ASC, m.id ASC`,
+    [input.agentId, input.since, input.limit, input.afterId],
+  );
+  return rows.map(mapMessage);
+}
+
+export async function getMessage(
+  db: Db,
+  agentId: string,
+  messageId: string,
+): Promise<{ message: Message; attempts: DeliveryAttempt[] } | null> {
+  const rows = await db.query(
+    `SELECT
+       m.id, m.from_agent_id, m.to_agent_id, m.body, m.payload, m.idempotency_key,
+       m.client_ts, m.created_at,
+       d.status AS delivery_status,
+       d.mode AS delivery_mode,
+       d.attempt_count,
+       d.delivered_at,
+       d.last_attempt_at,
+       d.last_error
+     FROM messages m
+     JOIN delivery_attempts d ON d.message_id = m.id AND d.to_agent_id = m.to_agent_id
+     WHERE m.id = $1
+       AND (m.from_agent_id = $2 OR m.to_agent_id = $2)`,
+    [messageId, agentId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const attempts = await db.query(
+    `SELECT
+       id, mode, status, attempt_count, last_error, created_at, last_attempt_at, delivered_at
+     FROM delivery_attempts
+     WHERE message_id = $1
+     ORDER BY created_at ASC, id ASC`,
+    [messageId],
+  );
+  return {
+    message: mapMessage(row),
+    attempts: attempts.map((attempt) => ({
+      id: asString(attempt.id),
+      createdAt: asIso(attempt.created_at) ?? new Date(0).toISOString(),
+      ...mapDelivery(attempt),
+    })),
+  };
+}
