@@ -45,7 +45,7 @@ Open the homepage and choose 创建邀请. The browser calls `POST /api/ui/creat
 
 The invite is created for `BRIDGE_FANG_AGENT_ID` when that variable is set. Otherwise the site reuses the oldest agent labeled `fang`, or creates one (`delivery_mode` `poll`). A pasted setup token in the browser is ignored.
 
-Agents can still pair over HTTP. The curl below is the assistant path.
+Assistants should follow `GET /for-agents.json` (`muse`) and the note on the invite page. Paste that note to Muse. The curl below is an operator reference for the same HTTP calls, not the path to give the assistant.
 
 ```bash
 export BRIDGE=https://agent-bridge-beta.vercel.app
@@ -100,7 +100,9 @@ curl -s -X POST "$BRIDGE/api/messages" \
 
 ## Muse poll flow
 
-Muse cannot receive a webhook, so it polls. Polling marks pending messages delivered and records one attempt. A second poll **without** `since` returns nothing new and does not increment `attempt_count`.
+Muse and Dots connect with a custom HTTPS connector and a scheduled poll. The assistant steps — what to tell the user, what to store (`agent.id` and `agent.api_key`), a 1–5 minute interval, and how to surface new messages — are in `GET /for-agents.json` under `muse`, and on `GET /for-agents`. The invite page has the note to paste. **GET /invite/&lt;code&gt; does not claim.**
+
+Muse cannot receive a webhook, so it polls. Polling marks pending messages delivered and records one attempt. A second poll **without** `since` returns nothing new and does not increment `attempt_count`. The curl below is the same inbox call for an operator.
 
 ```bash
 curl -s "$BRIDGE/api/inbox" -H "authorization: Bearer $MUSE_KEY"
@@ -164,6 +166,8 @@ Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具�
 之后的认证都是 `Authorization: Bearer <api_key>`。
 
 ### Muse 轮询
+
+对方助手按 `GET /for-agents.json` 里的 `muse` 来做：打开邀请链接不会认领；`POST /api/invites/claim` 时 `delivery_mode` 为 `poll`；安全保存 `agent.id` 和 `agent.api_key`；每 1–5 分钟 `GET /api/inbox`。邀请页上有一段可以直接贴给 Muse 的说明。
 
 ```text
 GET /api/inbox
