@@ -1,0 +1,293 @@
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { POST } from "@/app/api/ui/create-invite/route";
+import { getInvite, postClaim, postInvite } from "@/lib/bridge/handlers";
+import { postUiCreateInvite, resetUiInviteRateLimit } from "@/lib/bridge/ui-invite";
+import type { Db } from "@/lib/db";
+import { createTestDb } from "./db";
+
+const TOKEN = "test-setup-token-not-for-the-browser";
+
+type Json = Record<string, unknown>;
+
+let db: Db;
+let close: () => Promise<void>;
+const logs: string[] = [];
+let originalLog: typeof console.log;
+
+beforeEach(async () => {
+  process.env.BRIDGE_SETUP_TOKEN = TOKEN;
+  process.env.BRIDGE_PUBLIC_URL = "https://bridge.example";
+  delete process.env.BRIDGE_FANG_AGENT_ID;
+  delete process.env.BRIDGE_UI_INVITE_LIMIT;
+  delete process.env.BRIDGE_UI_INVITE_WINDOW_MS;
+  resetUiInviteRateLimit();
+  const created = await createTestDb();
+  db = created.db;
+  close = created.close;
+  logs.length = 0;
+  originalLog = console.log;
+  console.log = (line?: unknown) => {
+    logs.push(String(line));
+  };
+});
+
+afterEach(async () => {
+  console.log = originalLog;
+  delete process.env.BRIDGE_SETUP_TOKEN;
+  delete process.env.BRIDGE_PUBLIC_URL;
+  delete process.env.BRIDGE_FANG_AGENT_ID;
+  delete process.env.BRIDGE_UI_INVITE_LIMIT;
+  delete process.env.BRIDGE_UI_INVITE_WINDOW_MS;
+  resetUiInviteRateLimit();
+  await close();
+});
+
+function request(path: string, init: RequestInit = {}) {
+  return new Request(`https://bridge.example${path}`, init);
+}
+
+function uiRequest(body: Json = {}, headers: HeadersInit = {}) {
+  return request("/api/ui/create-invite", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
+async function textOf(response: Response): Promise<string> {
+  return response.text();
+}
+
+function assertNoSecrets(payload: string, extra: string[] = []) {
+  expect(payload).not.toContain(TOKEN);
+  expect(payload).not.toContain("api_key");
+  expect(payload).not.toContain("brg_");
+  expect(payload).not.toContain("x-bridge-setup-token");
+  expect(payload).not.toContain("BRIDGE_SETUP_TOKEN");
+  for (const secret of extra) expect(payload).not.toContain(secret);
+}
+
+function codeFrom(url: string): string {
+  const path = new URL(url).pathname;
+  return decodeURIComponent(path.slice("/invite/".length));
+}
+
+async function bootstrap(label = "fang") {
+  const response = await postInvite(
+    request("/api/invites", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-bridge-setup-token": TOKEN,
+      },
+      body: JSON.stringify({
+        label,
+        display_name: label === "fang" ? "Fang" : label,
+        vendor: "cursor",
+        delivery_mode: "poll",
+      }),
+    }),
+    db,
+  );
+  expect(response.status).toBe(201);
+  const body = (await response.json()) as Json;
+  const agent = body.agent as Json;
+  return { agentId: String(agent.id), apiKey: String(agent.api_key) };
+}
+
+async function inviteRows(): Promise<{ id: string; createdBy: string }[]> {
+  const rows = await db.query<{ id: string; created_by: string }>(
+    `SELECT id::text AS id, created_by_agent_id::text AS created_by FROM invites`,
+  );
+  return rows.map((row) => ({ id: row.id, createdBy: row.created_by }));
+}
+
+describe("POST /api/ui/create-invite", () => {
+  it("creates an invite URL and never returns the setup token or API key", async () => {
+    const response = await postUiCreateInvite(
+      uiRequest({ peer_label: "muse", delivery_mode: "webhook", label: "other" }),
+      db,
+    );
+    expect(response.status).toBe(201);
+    const raw = await textOf(response);
+    assertNoSecrets(raw);
+    assertNoSecrets(JSON.stringify([...response.headers.entries()]));
+    assertNoSecrets(logs.join("\n"));
+
+    const body = JSON.parse(raw) as Json;
+    expect(Object.keys(body)).toEqual(["invite"]);
+    const invite = body.invite as Json;
+    expect(Object.keys(invite).sort()).toEqual(["expires_at", "url"]);
+    expect(invite.url).toMatch(/^https:\/\/bridge\.example\/invite\/inv_/);
+    expect(typeof invite.expires_at).toBe("string");
+
+    const agents = await db.query<{ label: string; delivery_mode: string; webhook_url: string | null }>(
+      `SELECT label, delivery_mode, webhook_url FROM agents`,
+    );
+    expect(agents).toEqual([{ label: "fang", delivery_mode: "poll", webhook_url: null }]);
+
+    const code = codeFrom(String(invite.url));
+    const preview = await getInvite(db, code);
+    expect(preview.status).toBe(200);
+    expect(((await preview.json()) as Json).invite).toMatchObject({ status: "open" });
+    const again = await getInvite(db, code);
+    expect(((await again.json()) as Json).invite).toMatchObject({ status: "open" });
+
+    const claimed = await postClaim(
+      request("/api/invites/claim", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code,
+          label: "muse",
+          display_name: "Muse",
+          vendor: "muse",
+          delivery_mode: "poll",
+        }),
+      }),
+      db,
+    );
+    expect(claimed.status).toBe(201);
+  });
+
+  it("uses BRIDGE_PUBLIC_URL as the invite origin", async () => {
+    process.env.BRIDGE_PUBLIC_URL = "https://agent-bridge-beta.vercel.app";
+    const response = await postUiCreateInvite(uiRequest(), db);
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as Json;
+    const url = String((body.invite as Json).url);
+    expect(url.startsWith("https://agent-bridge-beta.vercel.app/invite/inv_")).toBe(true);
+    assertNoSecrets(JSON.stringify(body));
+  });
+
+  it("reuses the oldest fang agent instead of creating another", async () => {
+    const first = await bootstrap("fang");
+    const second = await bootstrap("fang");
+    await db.query(`UPDATE agents SET created_at = now() - interval '2 hours' WHERE id = $1`, [first.agentId]);
+    const before = new Set((await inviteRows()).map((row) => row.id));
+
+    const response = await postUiCreateInvite(uiRequest(), db);
+    expect(response.status).toBe(201);
+    const raw = await textOf(response);
+    assertNoSecrets(raw, [first.apiKey, second.apiKey]);
+
+    const created = (await inviteRows()).filter((row) => !before.has(row.id));
+    expect(created).toHaveLength(1);
+    expect(created[0]?.createdBy).toBe(first.agentId);
+    const agents = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM agents`);
+    expect(Number(agents[0]?.count)).toBe(2);
+  });
+
+  it("creates the invite for BRIDGE_FANG_AGENT_ID when that agent exists", async () => {
+    const fang = await bootstrap("fang");
+    const other = await bootstrap("other");
+    process.env.BRIDGE_FANG_AGENT_ID = other.agentId;
+    const before = new Set((await inviteRows()).map((row) => row.id));
+
+    const response = await postUiCreateInvite(uiRequest(), db);
+    expect(response.status).toBe(201);
+    const created = (await inviteRows()).filter((row) => !before.has(row.id));
+    expect(created).toHaveLength(1);
+    expect(created[0]?.createdBy).toBe(other.agentId);
+    expect(created[0]?.createdBy).not.toBe(fang.agentId);
+    assertNoSecrets(JSON.stringify(await response.clone().json()), [fang.apiKey, other.apiKey]);
+  });
+
+  it("is unauthorized when the server token is missing, even if the client sends one", async () => {
+    delete process.env.BRIDGE_SETUP_TOKEN;
+    const presented = "client-pasted-setup-token";
+    const response = await postUiCreateInvite(
+      uiRequest({}, { "x-bridge-setup-token": presented }),
+      db,
+    );
+    expect(response.status).toBe(401);
+    const raw = await textOf(response);
+    expect(raw).toContain("口令");
+    assertNoSecrets(raw, [presented]);
+    const agents = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM agents`);
+    expect(Number(agents[0]?.count)).toBe(0);
+  });
+
+  it("ignores a client setup token and still creates an invite", async () => {
+    const response = await postUiCreateInvite(
+      uiRequest({}, { "x-bridge-setup-token": "not-the-server-token" }),
+      db,
+    );
+    expect(response.status).toBe(201);
+    const raw = await textOf(response);
+    assertNoSecrets(raw, ["not-the-server-token"]);
+    expect(raw).toContain("https://bridge.example/invite/inv_");
+  });
+
+  it("does not echo a setup token pasted into the body", async () => {
+    const response = await postUiCreateInvite(uiRequest({ peer_label: TOKEN }), db);
+    expect(response.status).toBe(400);
+    const raw = await textOf(response);
+    assertNoSecrets(raw);
+    const agents = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM agents`);
+    expect(Number(agents[0]?.count)).toBe(0);
+  });
+
+  it("rate limits further creates", async () => {
+    process.env.BRIDGE_UI_INVITE_LIMIT = "1";
+    const first = await postUiCreateInvite(uiRequest(), db);
+    expect(first.status).toBe(201);
+    const before = (await inviteRows()).length;
+
+    const limited = await postUiCreateInvite(uiRequest(), db);
+    expect(limited.status).toBe(429);
+    const raw = await textOf(limited);
+    expect(raw).toContain("频繁");
+    assertNoSecrets(raw);
+    expect((await inviteRows()).length).toBe(before);
+  });
+
+  it("rejects a bad fang agent id without echoing it", async () => {
+    process.env.BRIDGE_FANG_AGENT_ID = TOKEN;
+    const response = await postUiCreateInvite(uiRequest(), db);
+    expect(response.status).toBe(400);
+    assertNoSecrets(await textOf(response));
+
+    process.env.BRIDGE_FANG_AGENT_ID = "00000000-0000-4000-8000-000000000099";
+    const missing = await postUiCreateInvite(uiRequest(), db);
+    expect(missing.status).toBe(404);
+    const raw = await textOf(missing);
+    assertNoSecrets(raw);
+    expect(raw).not.toContain("00000000-0000-4000-8000-000000000099");
+  });
+
+  it("returns 503 from the route when the database is not configured", async () => {
+    const previous = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    try {
+      const response = await POST(uiRequest());
+      expect(response.status).toBe(503);
+      assertNoSecrets(await textOf(response));
+    } finally {
+      if (previous === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = previous;
+    }
+  });
+});
+
+describe("homepage sources", () => {
+  it("keeps the setup token out of client code", () => {
+    const client = readFileSync("src/components/create-invite.tsx", "utf8");
+    const home = readFileSync("src/components/status-dashboard.tsx", "utf8");
+    const route = readFileSync("src/app/api/ui/create-invite/route.ts", "utf8");
+    expect(client).toContain("创建邀请");
+    expect(client).toContain("复制链接");
+    expect(client).toContain('fetch("/api/ui/create-invite"');
+    expect(client).not.toContain("BRIDGE_SETUP_TOKEN");
+    expect(client).not.toContain("NEXT_PUBLIC_");
+    expect(client).not.toContain("localStorage");
+    expect(client).not.toContain("x-bridge-setup-token");
+    expect(client).not.toContain("ui-invite");
+    expect(client).not.toContain("@/lib/config");
+    expect(home).toContain("CreateInvite");
+    expect(home).not.toContain("BRIDGE_SETUP_TOKEN");
+    expect(route).not.toContain("BRIDGE_SETUP_TOKEN");
+    expect(route).toContain("postUiCreateInvite");
+  });
+});
