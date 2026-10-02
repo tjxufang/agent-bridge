@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { GET } from "@/app/for-agents.json/route";
+import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
 import { FOR_AGENTS_VERSION, forAgentsDocument } from "@/lib/for-agents";
 
 const FLOW_NAMES = ["invite_create", "claim_from_url", "ack_pairing", "send_message", "poll_inbox"] as const;
@@ -47,23 +48,24 @@ describe("for-agents.json", () => {
     expect(doc.constraints.idempotency_key_on_send).toBe(true);
   });
 
-  it("serves JSON using BRIDGE_PUBLIC_URL or the request origin", async () => {
-    process.env.BRIDGE_PUBLIC_URL = "https://bridge.example/ignored";
+  it("serves the canonical beta base_url regardless of env or request host", async () => {
+    expect(CANONICAL_PUBLIC_BASE_URL).toBe("https://agent-bridge-beta.vercel.app");
+    process.env.BRIDGE_PUBLIC_URL = "https://agent-bridge-fangspersonal-projects.vercel.app";
     const configured = await GET(new Request("http://localhost:3000/for-agents.json"));
     expect(configured.status).toBe(200);
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
     expect(configuredBody.version).toBe("1");
-    expect(configuredBody.base_url).toBe("https://bridge.example");
+    expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;
     const fromHost = await GET(
       new Request("http://127.0.0.1:3000/for-agents.json", {
-        headers: { host: "127.0.0.1:3000" },
+        headers: { host: "127.0.0.1:3000", "x-forwarded-host": "agent-bridge-fangspersonal-projects.vercel.app" },
       }),
     );
     const hostBody = (await fromHost.json()) as { base_url: string };
-    expect(hostBody.base_url).toBe("http://127.0.0.1:3000");
+    expect(hostBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
   });
 });

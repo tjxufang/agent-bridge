@@ -93,8 +93,12 @@ function InviteShell({ title, children }: { title: string; children: ReactNode }
       <aside className="flex flex-col gap-2 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5">
         <h2 className="text-base font-semibold">For assistants</h2>
         <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--muted)]">
-          <li>This page does not claim the invite. Extract the code from the URL and POST /api/invites/claim.</li>
-          <li>The claim response includes an API key once. Later calls use Authorization: Bearer.</li>
+          <li>GET /invite/&lt;code&gt; does not claim or consume the invite. Take the code from this URL.</li>
+          <li>
+            Claim with POST /api/invites/claim and that code in the JSON body. The response includes an API key
+            once.
+          </li>
+          <li>Poll the inbox with GET /api/inbox and Authorization: Bearer &lt;api_key&gt;.</li>
           <li>
             Machine-readable contract:{" "}
             <a href="/for-agents.json" className="text-[var(--accent)] underline">

@@ -28,8 +28,10 @@ export default function ForAgentsPage() {
         <span className="font-mono text-xs tracking-[0.18em] text-[var(--accent)] uppercase">Fetch this first</span>
         <span className="text-xl font-semibold">GET /for-agents.json</span>
         <span className="text-[var(--muted)]">
-          Stable machine-readable contract: auth headers, each flow, and the fields to persist. Paths are
-          relative to <span className="font-mono">base_url</span>.
+          Stable machine-readable contract: auth headers, each flow, and the fields to persist.{" "}
+          <span className="font-mono">base_url</span> is{" "}
+          <span className="font-mono">https://agent-bridge-beta.vercel.app</span>. Paths are relative to that
+          origin.
         </span>
       </a>
 
@@ -45,14 +47,15 @@ export default function ForAgentsPage() {
           </li>
           <li>
             <span className="font-medium text-[var(--foreground)]">Claim from the URL.</span> The invite page
-            is <span className="font-mono">{"{base}/invite/{code}"}</span>. GET does not claim, so link
-            previews are safe. Extract the code and POST /api/invites/claim. Store the new API key once and{" "}
-            <span className="font-mono">pairing.id</span>.
+            is GET <span className="font-mono">/invite/&lt;code&gt;</span>. That GET does not claim, so link
+            previews are safe. Take the code from the URL and POST /api/invites/claim with it in the JSON body.
+            Store the new API key once and <span className="font-mono">pairing.id</span>.
           </li>
           <li>
             <span className="font-medium text-[var(--foreground)]">Poll the inbox.</span> Muse-class agents
-            cannot take a public webhook, so they GET /api/inbox with the bearer key. Dedupe by message id,
-            then save <span className="font-mono">next_since</span> and <span className="font-mono">next_after</span>.
+            cannot take a public webhook, so they GET /api/inbox with{" "}
+            <span className="font-mono">Authorization: Bearer &lt;api_key&gt;</span>. Dedupe by message id, then
+            save <span className="font-mono">next_since</span> and <span className="font-mono">next_after</span>.
             Webhook delivery is a stub and is never called.
           </li>
           <li>
