@@ -3,7 +3,14 @@ import { GET } from "@/app/for-agents.json/route";
 import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
 import { FOR_AGENTS_VERSION, forAgentsDocument, museConnectPrompt } from "@/lib/for-agents";
 
-const FLOW_NAMES = ["invite_create", "claim_from_url", "ack_pairing", "send_message", "poll_inbox"] as const;
+const FLOW_NAMES = [
+  "invite_create",
+  "claim_from_url",
+  "ack_pairing",
+  "set_peer_nickname",
+  "send_message",
+  "poll_inbox",
+] as const;
 
 afterEach(() => {
   delete process.env.BRIDGE_PUBLIC_URL;
@@ -24,7 +31,7 @@ describe("for-agents.json", () => {
 
     for (const name of FLOW_NAMES) {
       const flow = doc.flows[name];
-      expect(flow.method).toMatch(/^(GET|POST)$/);
+      expect(flow.method).toMatch(/^(GET|POST|PATCH)$/);
       expect(flow.path.startsWith("/api/")).toBe(true);
       expect(flow.required_headers.length).toBeGreaterThan(0);
       expect(flow.success_status).toBeGreaterThanOrEqual(200);
@@ -46,12 +53,19 @@ describe("for-agents.json", () => {
     expect(doc.constraints.api_key_shown_once).toBe(true);
     expect(doc.constraints.secrets_stored_as).toBe("sha256");
     expect(doc.constraints.idempotency_key_on_send).toBe(true);
+    expect(doc.flows.set_peer_nickname.method).toBe("PATCH");
+    expect(doc.flows.set_peer_nickname.path).toBe("/api/pairings/{id}");
+    expect(doc.flows.set_peer_nickname.notes).toMatch(/agent id, then this caller's peer_nickname/);
+    expect(doc.flows.set_peer_nickname.notes).toMatch(/case-insensitive/);
+    expect(doc.flows.set_peer_nickname.notes).toMatch(/do not set nicknames in this build/);
+    expect(doc.flows.send_message.body?.fields.find((field) => field.name === "to")?.notes).toMatch(/peer_nickname/);
+    expect(doc.constraints.notes.join("\n")).toMatch(/peer_nickname/);
   });
 
   it("documents the Muse/Dots claim-from-URL and scheduled poll playbook", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
     const muse = doc.muse;
-    expect(doc.version).toBe("3");
+    expect(doc.version).toBe("4");
     expect(muse.style).toBe("custom_connector_and_scheduled_https_poll");
     expect(muse.get_does_not_claim).toBe(true);
     expect(muse.get_does_not_claim_instruction).toMatch(/does not claim/i);
@@ -198,7 +212,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("3");
+    expect(configuredBody.version).toBe("4");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

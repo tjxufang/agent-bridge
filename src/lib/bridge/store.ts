@@ -25,6 +25,10 @@ export type Pairing = {
   peerAcked: boolean;
   createdAt: string;
   pairedAt: string | null;
+  /** Nickname the viewer uses for the peer. Null when unset. */
+  peerNickname: string | null;
+  /** Nickname the peer uses for the viewer. Null when unset. */
+  peerCallsYou: string | null;
   peer: {
     id: string;
     label: string;
@@ -353,6 +357,8 @@ function mapPairing(row: Row, viewerId: string): Pairing {
     peerAcked: (youAreA ? row.b_acked_at : row.a_acked_at) != null,
     createdAt: asIso(row.created_at) ?? new Date(0).toISOString(),
     pairedAt: asIso(row.paired_at),
+    peerNickname: row.peer_nickname == null || asString(row.peer_nickname) === "" ? null : asString(row.peer_nickname),
+    peerCallsYou: row.peer_calls_you == null || asString(row.peer_calls_you) === "" ? null : asString(row.peer_calls_you),
     peer: {
       id: asString(row.peer_id),
       label: asString(row.peer_label),
@@ -366,6 +372,8 @@ const PAIRING_SELECT = `
   SELECT
     p.id, p.status, p.agent_a_id, p.agent_b_id, p.a_acked_at, p.b_acked_at,
     p.created_at, p.paired_at,
+    CASE WHEN p.agent_a_id = $1 THEN p.a_calls_b ELSE p.b_calls_a END AS peer_nickname,
+    CASE WHEN p.agent_a_id = $1 THEN p.b_calls_a ELSE p.a_calls_b END AS peer_calls_you,
     peer.id AS peer_id,
     peer.label AS peer_label,
     peer.vendor AS peer_vendor,
@@ -436,6 +444,74 @@ export async function ackPairing(db: Db, agentId: string, pairingId: string): Pr
   return getPairing(db, agentId, pairingId);
 }
 
+export type NicknameWriteResult =
+  | { ok: true; pairing: Pairing }
+  | { ok: false; reason: "not_found" | "conflict" };
+
+/**
+ * Set or clear the nickname `agentId` uses for the other party.
+ * `nickname` is already trimmed, or null to clear.
+ * Uniqueness is per agent across every pairing, trim + case-insensitive.
+ */
+export async function setPeerNickname(
+  db: Db,
+  agentId: string,
+  pairingId: string,
+  nickname: string | null,
+): Promise<NicknameWriteResult> {
+  const rows = await db.query(
+    nickname == null
+      ? `UPDATE pairings
+         SET
+           a_calls_b = CASE WHEN agent_a_id = $2 THEN NULL ELSE a_calls_b END,
+           b_calls_a = CASE WHEN agent_b_id = $2 THEN NULL ELSE b_calls_a END
+         WHERE id = $1
+           AND (agent_a_id = $2 OR agent_b_id = $2)
+         RETURNING id`
+      : `UPDATE pairings AS p
+         SET
+           a_calls_b = CASE WHEN p.agent_a_id = $2 THEN $3 ELSE p.a_calls_b END,
+           b_calls_a = CASE WHEN p.agent_b_id = $2 THEN $3 ELSE p.b_calls_a END
+         WHERE p.id = $1
+           AND (p.agent_a_id = $2 OR p.agent_b_id = $2)
+           AND NOT EXISTS (
+             SELECT 1
+             FROM pairings AS other
+             WHERE other.id <> p.id
+               AND (
+                 (
+                   other.agent_a_id = $2
+                   AND other.a_calls_b IS NOT NULL
+                   AND lower(other.a_calls_b) = lower($3)
+                 )
+                 OR (
+                   other.agent_b_id = $2
+                   AND other.b_calls_a IS NOT NULL
+                   AND lower(other.b_calls_a) = lower($3)
+                 )
+               )
+           )
+         RETURNING id`,
+    nickname == null ? [pairingId, agentId] : [pairingId, agentId, nickname],
+  );
+  if (!rows[0]) {
+    const existing = await db.query(
+      `SELECT id FROM pairings WHERE id = $1 AND (agent_a_id = $2 OR agent_b_id = $2)`,
+      [pairingId, agentId],
+    );
+    return { ok: false, reason: existing[0] ? "conflict" : "not_found" };
+  }
+  const pairing = await getPairing(db, agentId, pairingId);
+  if (!pairing) return { ok: false, reason: "not_found" };
+  return { ok: true, pairing };
+}
+
+/**
+ * Resolve a peer target for `agentId`.
+ * Order: agent id, then this agent's peer nickname (trim, case-insensitive),
+ * then the peer's agent label (exact). The first tier with any match wins.
+ * More than one match in that tier is ambiguous.
+ */
 export async function findPeer(
   db: Db,
   agentId: string,
@@ -445,26 +521,52 @@ export async function findPeer(
     `SELECT
        p.id AS pairing_id,
        CASE WHEN p.agent_a_id = $1 THEN p.agent_b_id ELSE p.agent_a_id END AS peer_id,
-       peer.label AS peer_label,
-       peer.delivery_mode AS peer_delivery_mode
+       peer.delivery_mode AS peer_delivery_mode,
+       CASE
+         WHEN lower(peer.id::text) = lower($2) THEN 1
+         WHEN nick.peer_nickname IS NOT NULL
+          AND lower(nick.peer_nickname) = lower(btrim($2)) THEN 2
+         WHEN peer.label = $2 THEN 3
+         ELSE 0
+       END AS match_rank
      FROM pairings p
      JOIN agents peer
        ON peer.id = CASE WHEN p.agent_a_id = $1 THEN p.agent_b_id ELSE p.agent_a_id END
+     CROSS JOIN LATERAL (
+       SELECT CASE
+         WHEN p.agent_a_id = $1 THEN p.a_calls_b
+         ELSE p.b_calls_a
+       END AS peer_nickname
+     ) nick
      WHERE (p.agent_a_id = $1 OR p.agent_b_id = $1)
        AND p.status <> 'revoked'
        AND (
          lower(peer.id::text) = lower($2)
+         OR (
+           nick.peer_nickname IS NOT NULL
+           AND lower(nick.peer_nickname) = lower(btrim($2))
+         )
          OR peer.label = $2
        )`,
     [agentId, ref],
   );
-  if (rows.length === 0) return null;
-  if (rows.length > 1) return "ambiguous";
-  const row = rows[0];
+  const ranked = rows
+    .map((row) => ({
+      peerId: asString(row.peer_id),
+      pairingId: asString(row.pairing_id),
+      deliveryMode: asMode(row.peer_delivery_mode),
+      rank: asInt(row.match_rank),
+    }))
+    .filter((row) => row.rank > 0);
+  if (ranked.length === 0) return null;
+  const best = Math.min(...ranked.map((row) => row.rank));
+  const winners = ranked.filter((row) => row.rank === best);
+  if (winners.length > 1) return "ambiguous";
+  const winner = winners[0];
   return {
-    peerId: asString(row.peer_id),
-    pairingId: asString(row.pairing_id),
-    deliveryMode: asMode(row.peer_delivery_mode),
+    peerId: winner.peerId,
+    pairingId: winner.pairingId,
+    deliveryMode: winner.deliveryMode,
   };
 }
 

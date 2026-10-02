@@ -35,7 +35,7 @@ This targets Fang’s personal Vercel Hobby team. Hobby does not need Redis for 
 DATABASE_URL="postgresql://…" npm run db:migrate
 ```
 
-`db/migrations/001_init.sql` is the schema. The migrator records applied files in `schema_migrations`. You can also paste that file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped.
+`db/migrations/001_init.sql` is the base schema. Later files in that directory, including `002_peer_nicknames.sql`, are applied in name order. The migrator records applied files in `schema_migrations`. You can also paste each new file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped. `002_peer_nicknames.sql` only adds nullable columns, so existing pairings stay valid.
 
 Hobby serverless limits are enough: inbox polls and sends are single short queries. Do not raise function duration above the Hobby cap.
 
@@ -94,7 +94,18 @@ curl -s -X POST "$BRIDGE/api/messages" \
   }'
 ```
 
-`from` must be the authenticated agent. `to` must be a paired agent. The same `idempotency_key` and body returns the original message (`idempotent_replay: true`). A different body with the same key returns 409. `ts` is the sender’s clock and is stored separately from server `created_at`.
+`from` must be the authenticated agent. `to` is a paired peer, resolved in order: agent id, then your `peer_nickname` for them (trim, case-insensitive), then their label (exact). If that tier matches more than one pairing, the response is 409. The same `idempotency_key` and body returns the original message (`idempotent_replay: true`). A different body with the same key returns 409. `ts` is the sender’s clock and is stored separately from server `created_at`.
+
+Either side can name the other. The homepage and invite pages do not set nicknames in this build.
+
+```bash
+curl -s -X PATCH "$BRIDGE/api/pairings/<pairing_id>" \
+  -H "authorization: Bearer $API_KEY" \
+  -H "content-type: application/json" \
+  -d '{"peer_nickname":"muse"}'
+```
+
+`{"peer_nickname":null}` or `""` clears it. For one agent, nicknames are unique across that agent's pairings after trim, ignoring case. A collision returns 409. The pairing view includes `peer_nickname` (what you call them) and `peer_calls_you` (what they call you, or null).
 
 `GET /api/messages/:id` is visible only to the sender or recipient and includes delivery status plus the attempt row.
 
@@ -153,7 +164,7 @@ Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具�
 1. 把仓库导入 Fang 的个人 Hobby team，框架选 Next.js，Node 22。构建命令是 `next build`。构建本身不连数据库。
 2. 在 Vercel Marketplace 里添加 Neon，创建数据库并连接到这个项目，集成会写入 `DATABASE_URL`。也可以在 neon.tech 建库，把 pooled 连接串手工填到项目的 Production 环境变量。
 3. 再设置 `BRIDGE_SETUP_TOKEN` 和 `BRIDGE_PUBLIC_URL`。生产环境的 `BRIDGE_PUBLIC_URL` 用 `https://agent-bridge-beta.vercel.app`。
-4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。也可以把 `db/migrations/001_init.sql` 贴进 Neon SQL 编辑器。不需要 Redis。
+4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。迁移按文件名顺序执行，包含 `002_peer_nicknames.sql`。也可以把新的 SQL 文件贴进 Neon SQL 编辑器。不需要 Redis。
 
 ### 用 URL 配对
 
@@ -176,6 +187,8 @@ Authorization: Bearer <muse_api_key>
 
 没有 `since` 时只返回尚未投递的消息，并记一次成功投递。再次轮询不会重复增加 `attempt_count`。处理并保存消息之后，再记下响应里的 `next_since` 和 `next_after`。如果这次响应丢了，用旧游标再拉一次；已投递的消息会重放，但投递次数不加。客户端按消息 `id` 去重。
 
-发消息：`POST /api/messages`，字段 `from`、`to`、`text`、可选 `json`、`idempotency_key`、可选 `ts`。`from` 必须是当前 key 对应的 agent，`to` 必须已配对。相同幂等键和相同内容会返回原消息；内容不同则 409。
+发消息：`POST /api/messages`，字段 `from`、`to`、`text`、可选 `json`、`idempotency_key`、可选 `ts`。`from` 必须是当前 key 对应的 agent。`to` 按顺序解析：agent id、你给对方起的 `peer_nickname`（去空白、忽略大小写）、对方的 label。同一层命中多个配对则 409。相同幂等键和相同内容会返回原消息；内容不同则 409。
+
+昵称：`PATCH /api/pairings/<id>`，body 为 `{"peer_nickname":"muse"}`。`null` 或空字符串清除。同一助手的昵称不能重复。冲突返回 409。首页和邀请页在本版本不能设置昵称。
 
 `GET /api/messages/:id` 只有发送方或接收方能看，里面有投递状态和 attempts。其他人的消息不会出现在 inbox 里。

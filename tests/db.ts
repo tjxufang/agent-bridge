@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import type { Db, Row } from "@/lib/db";
@@ -6,9 +6,13 @@ import { splitSql } from "../scripts/sql-split.mjs";
 
 export async function createTestDb(): Promise<{ db: Db; close: () => Promise<void> }> {
   const pg = new PGlite();
-  const sql = await readFile(path.join(process.cwd(), "db/migrations/001_init.sql"), "utf8");
-  for (const statement of splitSql(sql)) {
-    await pg.exec(statement);
+  const dir = path.join(process.cwd(), "db/migrations");
+  const files = (await readdir(dir)).filter((name) => name.endsWith(".sql")).sort();
+  for (const file of files) {
+    const sql = await readFile(path.join(dir, file), "utf8");
+    for (const statement of splitSql(sql)) {
+      await pg.exec(statement);
+    }
   }
   const db: Db = {
     async query<T extends Row>(text: string, params: unknown[] = []): Promise<T[]> {
