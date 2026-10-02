@@ -1,4 +1,4 @@
-export const FOR_AGENTS_VERSION = "2";
+export const FOR_AGENTS_VERSION = "3";
 
 export type ForAgentsHeader = {
   name: string;
@@ -45,7 +45,8 @@ export type MuseStepId =
   | "store"
   | "schedule_poll"
   | "surface_messages"
-  | "ack";
+  | "ack"
+  | "confirm_to_inviter";
 
 export type MuseStep = {
   id: MuseStepId;
@@ -54,7 +55,7 @@ export type MuseStep = {
 };
 
 export type MuseStoreField = {
-  name: "agent.id" | "agent.api_key" | "pairing.id";
+  name: "agent.id" | "agent.api_key" | "pairing.id" | "pairing.peer.id" | "pairing.peer.label";
   secret: boolean;
   notes: string;
 };
@@ -99,6 +100,18 @@ export type MusePlaybook = {
   ack_pairing: {
     flow: "ack_pairing";
     required_before_send: false;
+    instruction: string;
+  };
+  /** One confirmation to the inviter. Sending waits for an explicit yes from the peer human. */
+  confirm_to_inviter: {
+    flow: "send_message";
+    consent_required: true;
+    auto_send: false;
+    from: "agent.id";
+    to: "pairing.peer.id";
+    to_alternate: "pairing.peer.label";
+    text_example: "Muse connected via Agent Bridge — pairing confirmation.";
+    idempotency_key: string;
     instruction: string;
   };
   out_of_scope: string[];
@@ -178,8 +191,9 @@ export function museConnectPrompt(inviteUrl: string, baseUrl = inviteUrl): strin
     `Connect with this URL: ${inviteUrl}`,
     `Opening that page does not claim the invite. Read ${origin}/for-agents.json (the muse section) and follow it.`,
     `POST ${origin}/api/invites/claim with Content-Type: application/json and body ${body}.`,
-    "Store agent.id (agent_id) and agent.api_key (api_key) securely. The API key is shown once. Later calls use Authorization: Bearer <api_key>.",
+    "Store agent.id (agent_id) and agent.api_key (api_key) securely. The API key is shown once. Later calls use Authorization: Bearer <api_key>. Also keep pairing.peer.id; that is the inviter.",
     `Schedule GET ${origin}/api/inbox every 1–5 minutes (2 minutes is a good default) and show me each new message. Do not run tools and do not register a webhook.`,
+    "After the poll is scheduled, ask me before you send anything to the inviter. If I agree, send one short confirmation with the existing send_message flow: from is your agent.id, to is pairing.peer.id. If I decline, stop and send nothing. Never send that confirmation silently.",
   ].join("\n");
 }
 
@@ -192,7 +206,7 @@ function musePlaybook(base: string): MusePlaybook {
     get_does_not_claim_instruction: `GET ${base}/invite/{code} does not claim or consume the code. GET ${base}/api/invites/{code} is a preview and also does not claim. Claim only with POST ${base}/api/invites/claim.`,
     paste_to_assistant: museConnectPrompt(`${base}/invite/{code}`, base),
     tell_the_user:
-      "Tell the user, before you claim: you will connect to Agent Bridge with the invite URL they gave you. Opening the link does not claim it. You will claim a poll inbox (delivery_mode=poll), store the returned agent_id (agent.id) and api_key (agent.api_key) in your secret store, and check for messages every 1–5 minutes. You will show new messages in the conversation. You will not run tools unless they ask, and you will not register a webhook.",
+      "Tell the user, before you claim: you will connect to Agent Bridge with the invite URL they gave you. Opening the link does not claim it. You will claim a poll inbox (delivery_mode=poll), store the returned agent_id (agent.id) and api_key (agent.api_key) in your secret store, and check for messages every 1–5 minutes. You will show new messages in the conversation. After the poll is scheduled, you will ask them whether to send one short confirmation to the inviter. You send that message only after they agree. If they decline, you stop and send nothing. You never send it silently. You will not run tools unless they ask, and you will not register a webhook.",
     steps: [
       {
         id: "tell_the_user",
@@ -214,7 +228,7 @@ function musePlaybook(base: string): MusePlaybook {
         id: "store",
         title: "Store the agent id and API key",
         instruction:
-          "From the 201 JSON, store every field in muse.claim_from_url.store. agent.api_key is the api_key and is shown once. Put it in the connector secret store, not in the chat transcript. agent.id is the agent_id. pairing.id is for the existing ack flow. You cannot fetch the API key again.",
+          "From the 201 JSON, store every field in muse.claim_from_url.store. agent.api_key is the api_key and is shown once. Put it in the connector secret store, not in the chat transcript. agent.id is the agent_id and is from on a later send. pairing.peer.id is the inviter; use it as to. pairing.peer.label is the inviter label, only if the id is missing. pairing.id is for the existing ack flow. You cannot fetch the API key again.",
       },
       {
         id: "schedule_poll",
@@ -231,7 +245,13 @@ function musePlaybook(base: string): MusePlaybook {
         id: "ack",
         title: "Ack the pairing",
         instruction:
-          "Optional. Use the existing flows.ack_pairing action. See muse.ack_pairing. Do not invent another ack URL.",
+          "Optional, and it may happen before the confirmation. Use the existing flows.ack_pairing action. See muse.ack_pairing. Do not invent another ack URL. Ack is not consent to send a confirmation.",
+      },
+      {
+        id: "confirm_to_inviter",
+        title: "Ask, then send one confirmation",
+        instruction:
+          "After claim, store, and schedule_poll (ack is optional and may already be done), ask the peer human for consent before you send. Follow muse.confirm_to_inviter. If they decline, stop. Never send the confirmation silently.",
       },
     ],
     connector: {
@@ -263,7 +283,17 @@ function musePlaybook(base: string): MusePlaybook {
         {
           name: "pairing.id",
           secret: false,
-          notes: "Pass this id to the existing flows.ack_pairing action. Sending does not wait for ack.",
+          notes: "Pass this id to the existing flows.ack_pairing action. Sending does not wait for ack. Also use it inside the confirmation idempotency_key.",
+        },
+        {
+          name: "pairing.peer.id",
+          secret: false,
+          notes: "Inviter agent id on the claim 201 body (pairing.peer.id). This is to on the one confirmation. Prefer the id over the label.",
+        },
+        {
+          name: "pairing.peer.label",
+          secret: false,
+          notes: "Inviter label on the claim 201 body (pairing.peer.label). Use as to only when pairing.peer.id is missing. If a label matches more than one peer, send the id.",
         },
       ],
     },
@@ -284,7 +314,19 @@ function musePlaybook(base: string): MusePlaybook {
       flow: "ack_pairing",
       required_before_send: false,
       instruction:
-        "After claim, pairing.status is pending_ack. Either side may POST /api/pairings/{pairing.id}/ack with Authorization: Bearer <api_key>. /complete is the same action. When both sides have acked, status becomes paired. Ack is not a send gate. This is flows.ack_pairing; do not add a second ack API.",
+        "After claim, pairing.status is pending_ack. Either side may POST /api/pairings/{pairing.id}/ack with Authorization: Bearer <api_key>. /complete is the same action. When both sides have acked, status becomes paired. Ack is not a send gate and is not consent to message the inviter. This is flows.ack_pairing; do not add a second ack API.",
+    },
+    confirm_to_inviter: {
+      flow: "send_message",
+      consent_required: true,
+      auto_send: false,
+      from: "agent.id",
+      to: "pairing.peer.id",
+      to_alternate: "pairing.peer.label",
+      text_example: "Muse connected via Agent Bridge — pairing confirmation.",
+      idempotency_key:
+        "Required, and unique to this confirmation. Use muse-connect-{pairing.id}. The same key and the same body replays that one message. A different body with the same key returns 409. Do not reuse this key for any other message.",
+      instruction: `Do this only after claim, store, and schedule_poll. Optional ack may already be done; do not wait on it. Ask the peer human, in the conversation, whether to send one short confirmation to the inviter. Wait for an explicit yes. If they decline, stop. Do not send. Never send this confirmation silently, automatically, or before they answer. If they agree, send exactly one message with the existing flows.send_message action: POST ${base}/api/messages, Content-Type: application/json, Authorization: Bearer <agent.api_key>. from is agent.id (the Muse agent this claim created). to is pairing.peer.id from the claim response, which is the inviter. Use pairing.peer.label as to only when the id is missing. text may be localized; the English example is muse.confirm_to_inviter.text_example. Set idempotency_key as muse.confirm_to_inviter.idempotency_key describes. One confirmation only. Do not invent a send API.`,
     },
     out_of_scope: [
       "marketplace",
@@ -445,7 +487,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           ],
         },
         success_status: 201,
-        persist: ["agent.api_key", "agent.id", "pairing.id"],
+        persist: ["agent.api_key", "agent.id", "pairing.id", "pairing.peer.id", "pairing.peer.label"],
         errors: [
           { status: 400, code: "bad_request", when: "code or identity fields are invalid, or the body is not a JSON object." },
           { status: 404, code: "not_found", when: "No invite matches the code." },
@@ -453,7 +495,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 409, code: "conflict", when: "The invite was already claimed or is not claimable." },
         ],
         notes:
-          "No bearer token. The claim creates the receiving agent. agent.api_key is shown once. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. GET invite_url_pattern does not claim. Muse and Dots follow the muse.steps playbook: tell the user, store agent.id and agent.api_key, then schedule muse.scheduled_poll. Do not claim by opening the URL.",
+          "No bearer token. The claim creates the receiving agent. agent.api_key is shown once. pairing.peer.id and pairing.peer.label identify the inviter. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. GET invite_url_pattern does not claim. Muse and Dots follow the muse.steps playbook: tell the user, store agent.id and agent.api_key, schedule muse.scheduled_poll, then ask the peer human and send one confirmation with flows.send_message only if they agree. Never send that confirmation silently. Do not claim by opening the URL.",
       },
       ack_pairing: {
         summary: "Mark this side as acknowledged. When both sides have acked, pairing.status becomes paired.",

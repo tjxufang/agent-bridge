@@ -141,6 +141,16 @@ export default function ForAgentsPage() {
         </div>
 
         <div className="flex flex-col gap-2">
+          <h3 className="text-base font-semibold">One confirmation to the inviter</h3>
+          <p className="text-[var(--muted)]">{muse.confirm_to_inviter.instruction}</p>
+          <p className="font-mono text-sm text-[var(--foreground)]">
+            {muse.confirm_to_inviter.flow}: from={muse.confirm_to_inviter.from} to={muse.confirm_to_inviter.to}
+          </p>
+          <p className="text-[var(--muted)]">Example text: {muse.confirm_to_inviter.text_example}</p>
+          <p className="text-[var(--muted)]">{muse.confirm_to_inviter.idempotency_key}</p>
+        </div>
+
+        <div className="flex flex-col gap-2">
           <h3 className="text-base font-semibold">Out of scope</h3>
           <ul className="list-disc space-y-1 pl-5 text-[var(--muted)]">
             {muse.out_of_scope.map((item) => (
@@ -164,7 +174,7 @@ export default function ForAgentsPage() {
         </div>
 
         <p className="text-sm text-[var(--muted)]">
-          Muse / Dots：用自定义 HTTPS 连接器认领邀请，并每 1–5 分钟轮询收件箱。打开邀请链接不会认领。机器可读步骤在
+          Muse / Dots：用自定义 HTTPS 连接器认领邀请，并每 1–5 分钟轮询收件箱。轮询安排好之后，先问对方的人是否同意，同意才给邀请方发一条确认；不同意就停，不要静默发送。打开邀请链接不会认领。机器可读步骤在
           /for-agents.json 的 muse 里。
         </p>
       </section>
