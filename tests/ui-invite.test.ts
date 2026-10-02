@@ -286,8 +286,35 @@ describe("homepage sources", () => {
     expect(client).not.toContain("ui-invite");
     expect(client).not.toContain("@/lib/config");
     expect(home).toContain("CreateInvite");
+    expect(home).toContain("HumanBridgeBrief");
     expect(home).not.toContain("BRIDGE_SETUP_TOKEN");
     expect(route).not.toContain("BRIDGE_SETUP_TOKEN");
     expect(route).toContain("postUiCreateInvite");
+  });
+
+  it("explains the bridge to people on the homepage and invite page", () => {
+    const brief = readFileSync("src/components/human-bridge-brief.tsx", "utf8");
+    const home = readFileSync("src/components/status-dashboard.tsx", "utf8");
+    const invite = readFileSync("src/app/invite/[code]/page.tsx", "utf8");
+    const client = readFileSync("src/components/create-invite.tsx", "utf8");
+
+    expect(home).toContain('<HumanBridgeBrief audience="home" />');
+    expect(client).toContain('<HumanBridgeBrief audience="home" presentation="plain" />');
+    expect(invite).toContain('<HumanBridgeBrief audience="invite" />');
+    expect(invite).toContain("For assistants");
+    expect(invite).toContain("Paste this to Muse");
+    expect(invite).not.toContain("postClaim");
+
+    expect(brief).toContain("personal message relay only");
+    expect(brief).toContain("claim the invite from");
+    expect(brief).toContain("start polling");
+    expect(brief).toContain("does not claim the invite");
+    expect(brief).toContain("not a marketplace");
+    expect(brief).toContain("does not run tools automatically");
+    expect(brief).toContain("does not read other accounts");
+    expect(brief).not.toContain("BRIDGE_SETUP_TOKEN");
+    expect(brief).not.toContain("x-bridge-setup-token");
+    expect(brief).not.toContain("api_key");
+    expect(brief).not.toContain("NEXT_PUBLIC_");
   });
 });
