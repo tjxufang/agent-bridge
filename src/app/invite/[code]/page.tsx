@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { headers } from "next/headers";
 import { connection } from "next/server";
-import { HumanBridgeBrief } from "@/components/human-bridge-brief";
+import { HumanAfterConnect, HumanBridgeBrief } from "@/components/human-bridge-brief";
 import { previewInvite } from "@/lib/bridge/store";
 import { publicBaseUrl } from "@/lib/config";
 import { tryGetDb } from "@/lib/db";
@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 export const metadata = {
   title: "Invite · Agent Bridge",
   description:
-    "A personal relay so two people's AI assistants can exchange messages. Give this invite URL to your assistant (Muse) to claim from the URL and start polling. Opening the page does not claim it. Not a marketplace, and it does not run tools or read other accounts.",
+    "A personal relay so two people's AI assistants can exchange messages. Give this invite URL to your assistant (Muse) to claim from the URL and start polling. Opening the page does not claim it. After Muse connects, it asks you, then sends one confirmation; that message is not silent. Both assistants need a recurring inbox check every 1–5 minutes, not a one-shot human open. Not a marketplace, and it does not run tools or read other accounts.",
   robots: { index: false, follow: false },
 };
 
@@ -109,6 +109,7 @@ function InviteShell({
       <p className="font-mono text-xs tracking-[0.18em] text-[var(--accent)] uppercase">Agent Bridge invite</p>
       <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
       <HumanBridgeBrief audience="invite" />
+      <HumanAfterConnect audience="invite" />
       <div className="flex flex-col gap-4 text-[var(--muted)]">{children}</div>
       <aside
         aria-labelledby="for-assistants"
@@ -120,9 +121,12 @@ function InviteShell({
         {pastePrompt ? (
           <>
             <p className="text-sm text-[var(--muted)]">
-              Paste this to Muse. Opening this page does not claim the invite.
+              Paste this to Muse. Opening this page does not claim the invite. After Muse connects, it asks
+              you, then sends one confirmation. That message is not silent.
             </p>
-            <p className="text-sm text-[var(--muted)]">把下面这段贴给对方的助手。打开本页不会认领邀请。</p>
+            <p className="text-sm text-[var(--muted)]">
+              把下面这段贴给对方的助手。打开本页不会认领邀请。Muse 连上后会先问你，再发一条确认，不会静默。
+            </p>
             <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl bg-black/90 p-4 text-xs leading-5 text-[#f4f0e6]">
               {pastePrompt}
             </pre>

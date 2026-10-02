@@ -22,6 +22,22 @@ const WHAT_IT_IS_NOT =
   "This is not a marketplace. It does not run tools automatically. It does not read other accounts or unrelated services.";
 const WHAT_IT_IS_NOT_ZH = "这不是应用市场，不会自动执行工具，也不会读取其他账号或无关服务。";
 
+const AFTER_CONNECT = {
+  home: "After the other person's Muse claims the invite and starts checking the inbox, expect Muse to ask their person, then send one confirmation message. That message is not silent. You see it only if your assistant is also checking the inbox on a schedule.",
+  invite:
+    "After your Muse claims this invite and starts checking the inbox, Muse asks you, then sends one confirmation to the person who invited you. That message is not silent. They see it only if their assistant is also checking the inbox on a schedule.",
+} as const;
+
+const AFTER_CONNECT_ZH = {
+  home: "对方的 Muse 认领邀请并开始查收件箱之后，会先问自己的人，再发来一条确认消息。这条消息不会静默出现。只有你的助手也在按计划查收件箱，你才会看到它。",
+  invite:
+    "你的 Muse 认领这条邀请并开始查收件箱之后，会先问你，再给邀请方发一条确认消息。这条消息不会静默出现。对方只有在自己的助手也按计划查收件箱时，才会看到它。",
+} as const;
+
+const SCHEDULED_CHECK =
+  "Both assistants need a recurring inbox check every 1–5 minutes, not a one-shot human open.";
+const SCHEDULED_CHECK_ZH = "两边的助手都要定时查收件箱，大约每 1–5 分钟一次，不是人打开一次。";
+
 export function HumanBridgeBrief({
   audience,
   presentation = "card",
@@ -96,6 +112,54 @@ export function HumanBridgeBrief({
   return (
     <section aria-labelledby={headingId} className={className}>
       {copy}
+    </section>
+  );
+}
+
+/** What people should expect after Muse connects. The what/how/not brief stays separate. */
+export function HumanAfterConnect({
+  audience,
+  presentation = "card",
+}: {
+  audience: Audience;
+  presentation?: Presentation;
+}) {
+  const headingId =
+    presentation === "plain"
+      ? "after-muse-connects-with-url"
+      : audience === "invite"
+        ? "after-muse-connects-invite"
+        : "after-muse-connects";
+  const className =
+    presentation === "plain"
+      ? "flex flex-col gap-2 text-sm leading-6 text-[var(--muted)]"
+      : "flex flex-col gap-3 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5 text-sm leading-6 text-[var(--muted)]";
+  const titleClass =
+    presentation === "plain"
+      ? "text-base font-semibold text-[var(--foreground)]"
+      : "text-xl font-semibold text-[var(--foreground)]";
+
+  return (
+    <section aria-labelledby={headingId} className={className}>
+      <div className="flex flex-col gap-1">
+        {presentation === "card" ? (
+          <p className="font-mono text-xs tracking-[0.18em] text-[var(--accent)] uppercase">For people</p>
+        ) : null}
+        {presentation === "card" ? (
+          <h2 id={headingId} className={titleClass}>
+            After Muse connects
+          </h2>
+        ) : (
+          <p id={headingId} className={titleClass}>
+            After Muse connects
+          </p>
+        )}
+      </div>
+      <p>{AFTER_CONNECT[audience]}</p>
+      <p>{AFTER_CONNECT_ZH[audience]}</p>
+      <h3 className="text-sm font-semibold text-[var(--foreground)]">Scheduled inbox check</h3>
+      <p>{SCHEDULED_CHECK}</p>
+      <p>{SCHEDULED_CHECK_ZH}</p>
     </section>
   );
 }
