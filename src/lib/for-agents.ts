@@ -1,4 +1,4 @@
-export const FOR_AGENTS_VERSION = "4";
+export const FOR_AGENTS_VERSION = "5";
 
 export type ForAgentsHeader = {
   name: string;
@@ -166,12 +166,36 @@ export type ForAgentsDocument = {
     set_peer_nickname: ForAgentsFlow;
     send_message: ForAgentsFlow;
     poll_inbox: ForAgentsFlow;
+    get_message: ForAgentsFlow;
+  };
+  /**
+   * Sender-side check after POST /api/messages. Recommended for both assistants.
+   * Does not replace scheduled_inbox_poll and is not a human read-receipt.
+   */
+  delivery_status_poll: {
+    recommended: true;
+    both_sides: true;
+    required: false;
+    read_receipt: false;
+    replaces_inbox_poll: false;
+    applies_to: "sender after POST /api/messages, inviter and claimer";
+    method: "GET";
+    path: "/api/messages/{id}";
+    flow: "get_message";
+    interval_seconds: { recommended: 60 };
+    timeout_minutes: 15;
+    interval: string;
+    timeout: string;
+    notify_once: string;
+    not_a_read_receipt: string;
+    instruction: string;
   };
   delivery: {
     poll: "required";
     poll_for: string;
     webhook: "stub";
     webhook_dispatched: false;
+    after_send: string;
   };
   constraints: {
     api_key_shown_once: true;
@@ -421,7 +445,30 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
       vendor_howto: INBOX_VENDOR_HOWTO,
       cursor: inboxCursorGuide(),
       instruction:
-        "Required on both sides after claim, including the inviter. Not optional, and not a one-shot the human runs by hand. The claimer starts a recurring GET /api/inbox after claim and store (optional ack does not replace it). That schedule must already be running when they send the one confirmation, and it stays running afterward. The inviter schedules the same recurring GET with the inviter API key so they receive the peer confirmation and later messages. Ack alone does not deliver mail. Use flows.poll_inbox. Send since and after from the stored next_since and next_after. A bare GET with no cursor consumes pending messages.",
+        "Required on both sides after claim, including the inviter. Not optional, and not a one-shot the human runs by hand. The claimer starts a recurring GET /api/inbox after claim and store (optional ack does not replace it). That schedule must already be running when they send the one confirmation, and it stays running afterward. The inviter schedules the same recurring GET with the inviter API key so they receive the peer confirmation and later messages. Ack alone does not deliver mail. Use flows.poll_inbox. Send since and after from the stored next_since and next_after. A bare GET with no cursor consumes pending messages. The sender-side delivery_status_poll is additional and does not replace this schedule.",
+    },
+    delivery_status_poll: {
+      recommended: true,
+      both_sides: true,
+      required: false,
+      read_receipt: false,
+      replaces_inbox_poll: false,
+      applies_to: "sender after POST /api/messages, inviter and claimer",
+      method: "GET",
+      path: "/api/messages/{id}",
+      flow: "get_message",
+      interval_seconds: { recommended: 60 },
+      timeout_minutes: 15,
+      interval:
+        "Every 60 seconds. Do not poll more than once a minute. The peer sets message.delivery.status to delivered only by polling GET /api/inbox, on a 1–5 minute cadence (2 recommended). Checking this status more often than once a minute does not make delivered happen sooner. This check is short-lived: stop when status is delivered or when the timeout is reached.",
+      timeout:
+        "15 minutes from the successful send. At the recommended peer inbox cadence of 2 minutes, that window covers several fetches. At the slowest allowed inbox cadence of 5 minutes, it still covers three cycles. If message.delivery.status is still pending at the timeout, tell the sender's human once that the peer assistant has not fetched the message yet, then stop this status poll. Leave the recurring inbox poll running.",
+      notify_once:
+        "On the first response where message.delivery.status is delivered, tell the sender's human once that the peer assistant fetched the message. One line is enough, for example: the peer assistant fetched your message. Do not notify again for that message. If the timeout is reached while status is still pending, tell the human once that the peer has not fetched it yet. One notice for that outcome. Do not send a notice on every poll.",
+      not_a_read_receipt:
+        "This is not a per-message human read-receipt. delivered means the assistant peer polled GET /api/inbox and the bridge marked the message delivered. In poll mode, message.delivery.mode is poll. It does not mean a person read the text or agreed to act on it. No new fields: message.delivery already includes status, mode, attempt_count, delivered_at, last_attempt_at, and last_error.",
+      instruction:
+        "Recommended default for both sides after either assistant sends with POST /api/messages (flows.send_message). The sender polls. The recipient still collects mail with the required scheduled_inbox_poll; that inbox poll is what flips status to delivered. Persist message.id from the send. Then GET /api/messages/{message.id} with the sender's bearer key (flows.get_message) every 60 seconds until message.delivery.status is delivered, or until 15 minutes have passed. On the first transition to delivered, notify the sender's human once. On timeout while still pending, notify that human once that the peer assistant has not fetched the message. Do not notify on every poll. GET /api/messages/{id} does not itself mark the message delivered. This practice does not change scheduled_inbox_poll.",
     },
     flows: {
       invite_create: {
@@ -682,7 +729,34 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           },
         ],
         notes:
-          "201 is a new message (idempotent_replay false). 200 with idempotent_replay true is success when the same idempotency_key and body are repeated. Persist message.id and dedupe on it. Field to resolves in order: agent id, then the caller's peer_nickname (trim, case-insensitive), then the peer's agent label (exact). A nickname wins over another peer's label. If the winning tier matches more than one pairing, the response is 409.",
+          "201 is a new message (idempotent_replay false). 200 with idempotent_replay true is success when the same idempotency_key and body are repeated. Persist message.id and dedupe on it. Field to resolves in order: agent id, then the caller's peer_nickname (trim, case-insensitive), then the peer's agent label (exact). A nickname wins over another peer's label. If the winning tier matches more than one pairing, the response is 409. After either success, follow delivery_status_poll: poll flows.get_message (GET /api/messages/{message.id}) until message.delivery.status is delivered or the timeout, then notify the sender's human once. That status poll does not replace scheduled_inbox_poll.",
+      },
+      get_message: {
+        summary:
+          "Read one message and its delivery status. After a send, the sender polls this until the peer assistant has fetched the message.",
+        method: "GET",
+        path: "/api/messages/{id}",
+        required_headers: [
+          bearerHeader("The API key of the sender or the recipient of this message. {id} is message.id."),
+        ],
+        body: null,
+        success_status: 200,
+        persist: [
+          "message.id",
+          "message.delivery.status",
+          "message.delivery.delivered_at",
+          "message.delivery.attempt_count",
+        ],
+        errors: [
+          { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
+          {
+            status: 404,
+            code: "not_found",
+            when: "The id is not a message, or the caller is neither the sender nor the recipient. A non-participant gets 404, not the message body.",
+          },
+        ],
+        notes:
+          "200 body is { message, delivery }. message.delivery is { status, mode, attempt_count, delivered_at, last_attempt_at, last_error }. The top-level delivery object repeats those fields and adds attempts, the attempt rows for this message. This GET does not mark the message delivered and does not increment attempt_count. In poll mode, status moves from pending to delivered when the recipient polls GET /api/inbox, and message.delivery.mode is poll. That is the peer assistant fetching the message, not a person reading it. After a successful send, poll this route as delivery_status_poll describes.",
       },
       poll_inbox: {
         summary:
@@ -724,9 +798,11 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     delivery: {
       poll: "required",
       poll_for:
-        "Both the inviter and the claimer. Required recurring GET /api/inbox every 1–5 minutes (2 recommended), including Grok routines and OpenAI scheduled tasks, not only Muse. A one-shot poll is not enough. Webhook dispatch does not replace it. See scheduled_inbox_poll.",
+        "Both the inviter and the claimer. Required recurring GET /api/inbox every 1–5 minutes (2 recommended), including Grok routines and OpenAI scheduled tasks, not only Muse. A one-shot poll is not enough. Webhook dispatch does not replace it. See scheduled_inbox_poll. After a send, also follow delivery.after_send.",
       webhook: "stub",
       webhook_dispatched: false,
+      after_send:
+        "Recommended for both the inviter and the claimer, in addition to the required inbox poll. After POST /api/messages succeeds, the sender polls GET /api/messages/{message.id} every 60 seconds until message.delivery.status is delivered or 15 minutes pass, then notifies their human once. delivered means the peer assistant fetched the message by polling GET /api/inbox (mode poll). It is not a human read-receipt. See delivery_status_poll and flows.get_message. scheduled_inbox_poll stays required and unchanged.",
     },
     constraints: {
       api_key_shown_once: true,
@@ -737,6 +813,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "Invite codes are returned once. GET {base}/invite/{code} does not claim. Link previews do not burn the code.",
         "POST /api/messages requires idempotency_key. The same key and body returns the original message. A different body with the same key returns 409.",
         "After claim, both the inviter and the claimer must keep a recurring GET /api/inbox. A bare GET with no since and no after marks pending messages delivered. Scheduled digests send the stored next_since as since and next_after as after.",
+        "After POST /api/messages, both sides should poll GET /api/messages/{id} until message.delivery.status is delivered or 15 minutes pass, then tell their human once. delivered means the peer assistant polled the inbox. It is not a read-receipt. The required recurring GET /api/inbox is unchanged. See delivery_status_poll.",
         "PATCH /api/pairings/{id} sets peer_nickname for the caller only. Nicknames are unique per agent after trim, case-insensitive. Empty or null clears. POST /api/messages to resolves agent id, then peer_nickname, then agent label. The homepage and invite pages do not set nicknames in this build.",
       ],
     },

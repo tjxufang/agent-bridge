@@ -9,6 +9,7 @@ const FLOW_NAMES = [
   "ack_pairing",
   "set_peer_nickname",
   "send_message",
+  "get_message",
   "poll_inbox",
 ] as const;
 
@@ -60,12 +61,40 @@ describe("for-agents.json", () => {
     expect(doc.flows.set_peer_nickname.notes).toMatch(/do not set nicknames in this build/);
     expect(doc.flows.send_message.body?.fields.find((field) => field.name === "to")?.notes).toMatch(/peer_nickname/);
     expect(doc.constraints.notes.join("\n")).toMatch(/peer_nickname/);
+
+    expect(doc.flows.get_message).toMatchObject({
+      method: "GET",
+      path: "/api/messages/{id}",
+      success_status: 200,
+    });
+    expect(doc.flows.get_message.required_headers.some((header) => header.name === "Authorization" && header.required)).toBe(
+      true,
+    );
+    expect(doc.flows.get_message.required_headers.find((header) => header.name === "Authorization")?.when).toMatch(
+      /sender or the recipient/i,
+    );
+    expect(doc.flows.get_message.persist).toEqual(
+      expect.arrayContaining([
+        "message.id",
+        "message.delivery.status",
+        "message.delivery.delivered_at",
+        "message.delivery.attempt_count",
+      ]),
+    );
+    expect(doc.flows.get_message.errors.map((error) => error.status).sort()).toEqual([401, 404]);
+    expect(doc.flows.get_message.errors.find((error) => error.status === 401)?.code).toBe("unauthorized");
+    expect(doc.flows.get_message.errors.find((error) => error.status === 404)?.code).toBe("not_found");
+    expect(doc.flows.get_message.notes).toMatch(/does not mark the message delivered/i);
+    expect(doc.flows.get_message.notes).toMatch(/not a person reading/i);
+    expect(doc.flows.send_message.notes).toMatch(/delivery_status_poll/);
+    expect(doc.flows.send_message.notes).toMatch(/flows\.get_message/);
+    expect(doc.flows.send_message.notes).toMatch(/does not replace scheduled_inbox_poll/);
   });
 
   it("documents the Muse/Dots claim-from-URL and scheduled poll playbook", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
     const muse = doc.muse;
-    expect(doc.version).toBe("4");
+    expect(doc.version).toBe("5");
     expect(muse.style).toBe("custom_connector_and_scheduled_https_poll");
     expect(muse.get_does_not_claim).toBe(true);
     expect(muse.get_does_not_claim_instruction).toMatch(/does not claim/i);
@@ -189,6 +218,37 @@ describe("for-agents.json", () => {
     expect(doc.flows.poll_inbox.notes).toMatch(/bare GET/);
     expect(doc.flows.poll_inbox.notes).toMatch(/both the inviter and the claimer/i);
     expect(doc.delivery.poll_for).toMatch(/inviter and the claimer/i);
+    expect(doc.delivery.after_send).toMatch(/both the inviter and the claimer/i);
+    expect(doc.delivery.after_send).toMatch(/not a human read-receipt/i);
+    expect(doc.delivery.after_send).toMatch(/scheduled_inbox_poll stays required/);
+
+    expect(doc.delivery_status_poll).toMatchObject({
+      recommended: true,
+      both_sides: true,
+      required: false,
+      read_receipt: false,
+      replaces_inbox_poll: false,
+      method: "GET",
+      path: "/api/messages/{id}",
+      flow: "get_message",
+      interval_seconds: { recommended: 60 },
+      timeout_minutes: 15,
+    });
+    expect(doc.delivery_status_poll.instruction).toMatch(/both sides/i);
+    expect(doc.delivery_status_poll.instruction).toMatch(/message\.delivery\.status is delivered/);
+    expect(doc.delivery_status_poll.instruction).toMatch(/notify the sender's human once/i);
+    expect(doc.delivery_status_poll.instruction).toMatch(/does not change scheduled_inbox_poll/);
+    expect(doc.delivery_status_poll.interval).toMatch(/60 seconds/);
+    expect(doc.delivery_status_poll.interval).toMatch(/once a minute/i);
+    expect(doc.delivery_status_poll.timeout).toMatch(/15 minutes/);
+    expect(doc.delivery_status_poll.timeout).toMatch(/still pending/i);
+    expect(doc.delivery_status_poll.notify_once).toMatch(/once/i);
+    expect(doc.delivery_status_poll.notify_once).toMatch(/do not notify again/i);
+    expect(doc.delivery_status_poll.not_a_read_receipt).toMatch(/not a per-message human read-receipt/i);
+    expect(doc.delivery_status_poll.not_a_read_receipt).toMatch(/GET \/api\/inbox/);
+    expect(doc.delivery_status_poll.not_a_read_receipt).toMatch(/mode is poll/);
+    expect(doc.scheduled_inbox_poll.instruction).toMatch(/does not replace this schedule/);
+    expect(doc.constraints.notes.join("\n")).toMatch(/not a read-receipt/i);
 
     const prompt = museConnectPrompt("https://agent-bridge-beta.vercel.app/invite/inv_example");
     expect(prompt.startsWith("Connect with this URL: https://agent-bridge-beta.vercel.app/invite/inv_example")).toBe(
@@ -212,7 +272,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("4");
+    expect(configuredBody.version).toBe("5");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;
