@@ -1,15 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { HumanAfterConnect, HumanBridgeBrief } from "@/components/human-bridge-brief";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 type InviteResult = {
   url: string;
   expiresAt: string;
-  peerLabel: string;
 };
 
-export function CreateInvite() {
+export function CreateInvite({ aside }: { aside?: ReactNode }) {
   const [peerLabel, setPeerLabel] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +54,7 @@ export function CreateInvite() {
         setError("创建邀请失败，请稍后再试。");
         return;
       }
-      setResult({ url: invite.url, expiresAt: invite.expiresAt, peerLabel: label });
+      setResult({ url: invite.url, expiresAt: invite.expiresAt });
     } catch {
       setResult(null);
       setError("网络出错了，请再试一次。");
@@ -80,50 +78,9 @@ export function CreateInvite() {
   }
 
   return (
-    <section className="flex flex-col gap-4 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-5">
-      <div className="flex flex-col gap-2">
-        <h2 className="text-xl font-semibold">创建邀请</h2>
-        <p className="text-[var(--muted)]">
-          点一下就得到邀请链接。把链接发给对方，让对方的助手用这个 URL 连接。
-        </p>
-      </div>
-
-      {result ? (
-        <div className="flex flex-col gap-3" aria-live="polite">
-          <p className="text-xs tracking-wide text-[var(--muted)] uppercase">Invite URL</p>
-          <p className="break-all rounded-xl border border-[var(--line)] bg-[var(--background)] px-3 py-3 font-mono text-base leading-7 sm:text-lg">
-            {result.url}
-          </p>
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <button
-              type="button"
-              onClick={onCopy}
-              className="inline-flex w-full items-center justify-center rounded-full bg-[var(--foreground)] px-5 py-2.5 text-sm font-medium text-[var(--background)] sm:w-auto"
-            >
-              {copied ? "已复制" : "复制链接"}
-            </button>
-            {copyHint ? <p className="text-sm text-[var(--muted)]">{copyHint}</p> : null}
-          </div>
-          <HumanAfterConnect audience="home" presentation="plain" />
-          <HumanBridgeBrief audience="home" presentation="plain" />
-          {result.peerLabel ? (
-            <p className="text-sm leading-6 text-[var(--muted)]">准备发给：{result.peerLabel}。</p>
-          ) : null}
-          {result.expiresAt ? (
-            <p className="text-sm text-[var(--muted)]">有效期至 {formatExpiry(result.expiresAt)}</p>
-          ) : null}
-          <p className="text-sm text-[var(--muted)]">
-            对方助手可看{" "}
-            <a href="/for-agents" className="text-[var(--accent)] underline">
-              /for-agents
-            </a>
-            。
-          </p>
-        </div>
-      ) : null}
-
-      <form onSubmit={onSubmit} className="flex flex-col gap-3" autoComplete="off">
-        <label className="flex flex-col gap-1 text-sm" htmlFor="peer-label">
+    <div className="flex flex-col gap-8">
+      <form onSubmit={onSubmit} className="flex flex-col gap-6" autoComplete="off">
+        <label className="flex flex-col gap-2 text-base" htmlFor="peer-label">
           <span className="text-[var(--muted)]">对方称呼（可选）</span>
           <input
             id="peer-label"
@@ -133,24 +90,43 @@ export function CreateInvite() {
             placeholder="例如 muse"
             disabled={pending}
             onChange={(event) => setPeerLabel(event.target.value)}
-            className="w-full rounded-xl border border-[var(--line)] bg-[var(--background)] px-3 py-2 text-base outline-none focus:border-[var(--accent)] disabled:opacity-60"
+            className="w-full border-b border-[var(--line)] bg-transparent px-0 py-2 text-base outline-none focus:border-[var(--accent)] disabled:opacity-60"
           />
         </label>
         {error ? (
-          <p role="alert" className="text-sm text-[var(--accent)]">
+          <p role="alert" className="text-base text-[var(--accent)]">
             {error}
           </p>
         ) : null}
-        <button
-          type="submit"
-          disabled={pending}
-          className="inline-flex w-full items-center justify-center rounded-full bg-[var(--foreground)] px-5 py-3 text-sm font-medium text-[var(--background)] disabled:opacity-60 sm:w-auto"
-        >
-          {pending ? "正在创建…" : "创建邀请"}
-        </button>
-        <p className="text-sm text-[var(--muted)]">默认轮询（poll）。Muse 不需要 webhook。</p>
+        <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:gap-8">
+          <button
+            type="submit"
+            disabled={pending}
+            className="inline-flex min-h-11 w-full items-center justify-center bg-[var(--accent)] px-5 py-3 text-base text-[var(--background)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-60 sm:w-auto"
+          >
+            {pending ? "正在创建…" : "创建邀请"}
+          </button>
+          {aside}
+        </div>
       </form>
-    </section>
+
+      {result ? (
+        <div className="flex flex-col items-start gap-4" aria-live="polite">
+          <p className="w-full font-mono text-base leading-7 break-all">{result.url}</p>
+          <button
+            type="button"
+            onClick={onCopy}
+            className="inline-flex min-h-11 items-center text-base text-[var(--accent)] underline decoration-[var(--line)] underline-offset-4 hover:decoration-[var(--accent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+          >
+            {copied ? "已复制" : "复制链接"}
+          </button>
+          {copyHint ? <p className="text-base text-[var(--muted)]">{copyHint}</p> : null}
+          {result.expiresAt ? (
+            <p className="text-base text-[var(--muted)]">有效期至 {formatExpiry(result.expiresAt)}</p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

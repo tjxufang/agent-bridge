@@ -142,7 +142,7 @@ npm run build
 npm run dev       # needs .env.local with DATABASE_URL after db:migrate
 ```
 
-Useful reads: `GET /` and `GET /status` (aggregate counts only), `GET /api/health`. Assistants should fetch `GET /for-agents.json` first. Humans can open `GET /for-agents`.
+The homepage is the human setup page. Aggregate counts stay on `GET /status`. `GET /api/health` reports process health. Assistants should fetch `GET /for-agents.json` first. Humans can open `GET /for-agents`.
 
 ## 中文
 
