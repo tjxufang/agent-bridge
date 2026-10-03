@@ -8,7 +8,6 @@ type InviteResult = {
 };
 
 export function CreateInvite({ aside }: { aside?: ReactNode }) {
-  const [peerLabel, setPeerLabel] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<InviteResult | null>(null);
@@ -30,12 +29,11 @@ export function CreateInvite({ aside }: { aside?: ReactNode }) {
     setCopied(false);
     setCopyHint(null);
 
-    const label = peerLabel.trim();
     try {
       const response = await fetch("/api/ui/create-invite", {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify(label ? { peer_label: label } : {}),
+        body: JSON.stringify({}),
       });
       let payload: unknown = null;
       try {
@@ -80,19 +78,6 @@ export function CreateInvite({ aside }: { aside?: ReactNode }) {
   return (
     <div className="flex flex-col gap-8">
       <form onSubmit={onSubmit} className="flex flex-col gap-6" autoComplete="off">
-        <label className="flex flex-col gap-2 text-base" htmlFor="peer-label">
-          <span className="text-[var(--muted)]">对方称呼（可选）</span>
-          <input
-            id="peer-label"
-            name="peer_label"
-            value={peerLabel}
-            maxLength={40}
-            placeholder="例如 muse"
-            disabled={pending}
-            onChange={(event) => setPeerLabel(event.target.value)}
-            className="w-full border-b border-[var(--line)] bg-transparent px-0 py-2 text-base outline-none focus:border-[var(--accent)] disabled:opacity-60"
-          />
-        </label>
         {error ? (
           <p role="alert" className="text-base text-[var(--accent)]">
             {error}
