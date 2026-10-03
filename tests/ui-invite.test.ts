@@ -274,7 +274,8 @@ describe("POST /api/ui/create-invite", () => {
 describe("homepage sources", () => {
   it("keeps the setup token out of client code", () => {
     const client = readFileSync("src/components/create-invite.tsx", "utf8");
-    const home = readFileSync("src/components/status-dashboard.tsx", "utf8");
+    const home = readFileSync("src/components/home-page.tsx", "utf8");
+    const page = readFileSync("src/app/page.tsx", "utf8");
     const route = readFileSync("src/app/api/ui/create-invite/route.ts", "utf8");
     expect(client).toContain("创建邀请");
     expect(client).toContain("复制链接");
@@ -285,24 +286,59 @@ describe("homepage sources", () => {
     expect(client).not.toContain("x-bridge-setup-token");
     expect(client).not.toContain("ui-invite");
     expect(client).not.toContain("@/lib/config");
+    expect(client).not.toContain("api_key");
+    expect(page).toContain("HomePage");
     expect(home).toContain("CreateInvite");
-    expect(home).toContain("HumanBridgeBrief");
-    expect(home).toContain("HumanAfterConnect");
     expect(home).not.toContain("BRIDGE_SETUP_TOKEN");
+    expect(home).not.toContain("api_key");
     expect(route).not.toContain("BRIDGE_SETUP_TOKEN");
     expect(route).toContain("postUiCreateInvite");
   });
 
-  it("explains the bridge to people on the homepage and invite page", () => {
+  it("explains the bridge on one homepage and keeps the invite page", () => {
     const brief = readFileSync("src/components/human-bridge-brief.tsx", "utf8");
-    const home = readFileSync("src/components/status-dashboard.tsx", "utf8");
+    const home = readFileSync("src/components/home-page.tsx", "utf8");
     const invite = readFileSync("src/app/invite/[code]/page.tsx", "utf8");
     const client = readFileSync("src/components/create-invite.tsx", "utf8");
 
-    expect(home).toContain('<HumanBridgeBrief audience="home" />');
-    expect(home).toContain('<HumanAfterConnect audience="home" />');
-    expect(client).toContain('<HumanAfterConnect audience="home" presentation="plain" />');
-    expect(client).toContain('<HumanBridgeBrief audience="home" presentation="plain" />');
+    const order = ["个人助手跨厂商转达消息", "主要功能", "人怎么设", "给 AI 的设置向导", "只做中转"];
+    let cursor = -1;
+    for (const marker of order) {
+      const next = home.indexOf(marker);
+      expect(next).toBeGreaterThan(cursor);
+      cursor = next;
+    }
+
+    expect(home).toContain("给助手看的说明书");
+    expect(home).toContain('href="/for-agents"');
+    expect(home).toContain('href="/for-agents.json"');
+    expect(home).toContain("用邀请链接配对");
+    expect(home).toContain("不需要入站 webhook");
+    expect(home).toContain("双方可以给对方起昵称");
+    expect(home).toContain("不是人已读");
+    expect(home).toContain("打开页面不会认领");
+    expect(home).toContain("POST /api/invites/claim");
+    expect(home).toContain("GET /api/inbox");
+    expect(home).toContain("since");
+    expect(home).toContain("after");
+    expect(home).toContain("不带游标的 GET");
+    expect(home).toContain("1–5");
+    expect(home).toContain("confirm_to_inviter");
+    expect(home).toContain("不要自动发送");
+    expect(home).toContain("peer_nickname");
+    expect(home).toContain("本页不能设置昵称");
+    expect(home).toContain("GET /api/messages/");
+    expect(home).toContain("60");
+    expect(home).toContain("15");
+    expect(home).toContain("delivered");
+    expect(home).toContain("不是已读回执");
+    expect(home).toContain("没有市场");
+    expect(home).toContain("也不会自动执行工具");
+    expect(home).not.toContain("HumanBridgeBrief");
+    expect(home).not.toContain("StatusDashboard");
+    expect(client).not.toContain("HumanBridgeBrief");
+    expect(client).not.toContain("HumanAfterConnect");
+
     expect(invite).toContain('<HumanBridgeBrief audience="invite" />');
     expect(invite).toContain('<HumanAfterConnect audience="invite" />');
     expect(invite).toContain("For assistants");
@@ -324,8 +360,6 @@ describe("homepage sources", () => {
     expect(brief).toContain("not a one-shot human open");
     expect(brief).toContain("不会静默出现");
     expect(brief).toContain("不是人打开一次");
-    expect(home).toContain("不会静默");
-    expect(home).toContain("1–5");
     expect(brief).not.toContain("BRIDGE_SETUP_TOKEN");
     expect(brief).not.toContain("x-bridge-setup-token");
     expect(brief).not.toContain("api_key");
