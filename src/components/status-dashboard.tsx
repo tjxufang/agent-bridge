@@ -2,7 +2,7 @@ import { connection } from "next/server";
 import { CreateInvite } from "@/components/create-invite";
 import { HumanAfterConnect, HumanBridgeBrief } from "@/components/human-bridge-brief";
 import { tryGetDb } from "@/lib/db";
-import { debugCounts } from "@/lib/bridge/store";
+import { debugCounts, type DebugCounts } from "@/lib/bridge/store";
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +10,7 @@ export async function StatusDashboard() {
   await connection();
   const db = tryGetDb();
   let dbState = db ? "configured" : "DATABASE_URL is not set";
-  let counts: { agents: number; pairings: number; messages: number; pending: number } | null = null;
+  let counts: DebugCounts | null = null;
 
   if (db) {
     try {
@@ -53,6 +53,11 @@ export async function StatusDashboard() {
         <Stat label="Pending" value={counts ? String(counts.pending) : "—"} />
       </section>
 
+      <p className="text-sm text-[var(--muted)]">
+        Outbox pending {counts ? counts.outbox.pending : "—"}, delivered {counts ? counts.outbox.delivered : "—"},
+        failed {counts ? counts.outbox.failed : "—"}.
+      </p>
+
       <section className="flex flex-col gap-3">
         <h2 className="text-xl font-semibold">把链接交出去</h2>
         <ol className="list-decimal space-y-2 pl-5 text-[var(--muted)]">
@@ -80,13 +85,14 @@ export async function StatusDashboard() {
         <p>POST /api/pairings/:id/ack</p>
         <p>POST /api/messages</p>
         <p>GET /api/inbox?since=</p>
+        <p>PATCH /api/me</p>
         <p>GET /api/messages/:id</p>
         <p>GET /api/health</p>
       </section>
 
       <p className="text-sm text-[var(--muted)]">
-        Counts are aggregates only. Message text and API keys are not shown here. Webhook delivery is a
-        stored preference; this build does not call webhook URLs.
+        Counts are aggregates only. Message text, webhook URLs, and API keys are not shown here. Outbox counts
+        are wake-up jobs by status.
       </p>
     </main>
   );

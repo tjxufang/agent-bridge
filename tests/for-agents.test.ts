@@ -8,6 +8,7 @@ const FLOW_NAMES = [
   "claim_from_url",
   "ack_pairing",
   "set_peer_nickname",
+  "set_delivery",
   "send_message",
   "get_message",
   "poll_inbox",
@@ -49,8 +50,27 @@ describe("for-agents.json", () => {
       true,
     );
     expect(doc.delivery.poll).toBe("required");
-    expect(doc.delivery.webhook).toBe("stub");
-    expect(doc.delivery.webhook_dispatched).toBe(false);
+    expect(doc.delivery.webhook).toBe("enabled");
+    expect(doc.delivery.webhook_dispatched).toBe(true);
+    expect(doc.delivery_choice.webhook_no_frequent_poll).toMatch(/do not also run a frequent/i);
+    expect(doc.delivery_choice.poll_if).toMatch(/Muse/);
+    expect(doc.webhook_wake.semantics).toBe("at_least_once");
+    expect(doc.webhook_wake.dedupe).toBe("event_id");
+    expect(doc.webhook_wake.no_message_body).toBe(true);
+    expect(doc.webhook_wake.events.map((event) => event.type)).toEqual(["message.received", "message.delivered"]);
+    expect(doc.webhook_wake.payload).toEqual({
+      type: "message.received | message.delivered",
+      event_id: expect.any(String),
+      message_id: expect.any(String),
+      pairing_id: expect.any(String),
+      occurred_at: expect.any(String),
+    });
+    expect(doc.webhook_wake.payload_omits).toEqual(expect.arrayContaining(["text", "api_key", "webhook_auth"]));
+    expect(doc.webhook_wake.confirm_to_inviter).toMatch(/message\.received/);
+    expect(doc.flows.set_delivery.method).toBe("PATCH");
+    expect(doc.flows.set_delivery.path).toBe("/api/me");
+    expect(doc.flows.set_delivery.notes).toMatch(/write-only/i);
+    expect(JSON.stringify(doc.webhook_wake)).not.toMatch(/brg_/);
     expect(doc.constraints.api_key_shown_once).toBe(true);
     expect(doc.constraints.secrets_stored_as).toBe("sha256");
     expect(doc.constraints.idempotency_key_on_send).toBe(true);
@@ -94,7 +114,7 @@ describe("for-agents.json", () => {
   it("documents the Muse/Dots claim-from-URL and scheduled poll playbook", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
     const muse = doc.muse;
-    expect(doc.version).toBe("5");
+    expect(doc.version).toBe("6");
     expect(muse.style).toBe("custom_connector_and_scheduled_https_poll");
     expect(muse.get_does_not_claim).toBe(true);
     expect(muse.get_does_not_claim_instruction).toMatch(/does not claim/i);
@@ -194,7 +214,7 @@ describe("for-agents.json", () => {
     expect(muse.confirm_to_inviter.idempotency_key).toMatch(/muse-connect-\{pairing\.id\}/);
     expect(muse.steps.find((step) => step.id === "confirm_to_inviter")?.instruction).toMatch(/never send the confirmation silently/i);
     expect(muse.out_of_scope).toEqual(
-      expect.arrayContaining(["marketplace", "webhook dispatch", "automatic tool execution"]),
+      expect.arrayContaining(["marketplace", "inbound webhook", "automatic tool execution"]),
     );
     expect(JSON.stringify(muse)).not.toMatch(/curl/i);
 
@@ -272,7 +292,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("5");
+    expect(configuredBody.version).toBe("6");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

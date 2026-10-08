@@ -12,6 +12,8 @@ export type Agent = {
   vendor: string | null;
   deliveryMode: DeliveryMode;
   webhookUrl: string | null;
+  /** True when a bearer key is stored. The key itself is never loaded here. */
+  webhookAuthSet: boolean;
   apiKeyPrefix: string;
   createdAt: string;
 };
@@ -105,6 +107,10 @@ function asMode(value: unknown): DeliveryMode {
   return value === "webhook" ? "webhook" : "poll";
 }
 
+function asBool(value: unknown): boolean {
+  return value === true || value === "t" || value === "true" || value === 1;
+}
+
 function mapAgent(row: Row): Agent {
   return {
     id: asString(row.id),
@@ -114,6 +120,7 @@ function mapAgent(row: Row): Agent {
     vendor: row.vendor == null ? null : asString(row.vendor),
     deliveryMode: asMode(row.delivery_mode),
     webhookUrl: row.webhook_url == null ? null : asString(row.webhook_url),
+    webhookAuthSet: asBool(row.webhook_auth_set),
     apiKeyPrefix: asString(row.api_key_prefix),
     createdAt: asIso(row.created_at) ?? new Date(0).toISOString(),
   };
@@ -121,6 +128,7 @@ function mapAgent(row: Row): Agent {
 
 const AGENT_COLUMNS = `
   a.id, a.user_id, a.label, a.vendor, a.delivery_mode, a.webhook_url,
+  (a.webhook_auth IS NOT NULL) AS webhook_auth_set,
   a.api_key_prefix, a.created_at, u.display_name
 `;
 
@@ -166,18 +174,24 @@ export async function findOldestAgentByLabel(db: Db, label: string): Promise<Age
   return rows[0] ? mapAgent(rows[0]) : null;
 }
 
-export async function debugCounts(db: Db): Promise<{
+export type DebugCounts = {
   agents: number;
   pairings: number;
   messages: number;
   pending: number;
-}> {
+  outbox: { pending: number; delivered: number; failed: number };
+};
+
+export async function debugCounts(db: Db): Promise<DebugCounts> {
   const rows = await db.query(
     `SELECT
        (SELECT count(*)::int FROM agents) AS agents,
        (SELECT count(*)::int FROM pairings) AS pairings,
        (SELECT count(*)::int FROM messages) AS messages,
-       (SELECT count(*)::int FROM delivery_attempts WHERE status = 'pending') AS pending`,
+       (SELECT count(*)::int FROM delivery_attempts WHERE status = 'pending') AS pending,
+       (SELECT count(*)::int FROM webhook_outbox WHERE status = 'pending') AS outbox_pending,
+       (SELECT count(*)::int FROM webhook_outbox WHERE status = 'delivered') AS outbox_delivered,
+       (SELECT count(*)::int FROM webhook_outbox WHERE status = 'failed') AS outbox_failed`,
   );
   const row = rows[0] ?? {};
   return {
@@ -185,7 +199,40 @@ export async function debugCounts(db: Db): Promise<{
     pairings: asInt(row.pairings ?? 0),
     messages: asInt(row.messages ?? 0),
     pending: asInt(row.pending ?? 0),
+    outbox: {
+      pending: asInt(row.outbox_pending ?? 0),
+      delivered: asInt(row.outbox_delivered ?? 0),
+      failed: asInt(row.outbox_failed ?? 0),
+    },
   };
+}
+
+export async function updateAgentDelivery(
+  db: Db,
+  agentId: string,
+  patch: {
+    deliveryMode?: DeliveryMode;
+    webhookUrl?: string | null;
+    webhookAuth?: string | null;
+  },
+): Promise<Agent | null> {
+  const sets: string[] = [];
+  const params: unknown[] = [agentId];
+  if (patch.deliveryMode !== undefined) {
+    params.push(patch.deliveryMode);
+    sets.push(`delivery_mode = $${params.length}`);
+  }
+  if (patch.webhookUrl !== undefined) {
+    params.push(patch.webhookUrl);
+    sets.push(`webhook_url = $${params.length}`);
+  }
+  if (patch.webhookAuth !== undefined) {
+    params.push(patch.webhookAuth);
+    sets.push(`webhook_auth = $${params.length}`);
+  }
+  if (sets.length === 0) return findAgentById(db, agentId);
+  await db.query(`UPDATE agents SET ${sets.join(", ")} WHERE id = $1`, params);
+  return findAgentById(db, agentId);
 }
 
 export async function createAgentAndInvite(
@@ -644,6 +691,18 @@ export async function sendMessage(
        WHERE chosen.inserted IS TRUE
        RETURNING
          message_id, mode, status, attempt_count, delivered_at, last_attempt_at, last_error
+     ),
+     enqueued AS (
+       INSERT INTO webhook_outbox (event_type, message_id, pairing_id, agent_id, occurred_at)
+       SELECT 'message.received', chosen.id, chosen.pairing_id, chosen.to_agent_id, chosen.created_at
+       FROM chosen
+       JOIN agents recipient ON recipient.id = chosen.to_agent_id
+       WHERE chosen.inserted IS TRUE
+         AND recipient.delivery_mode = 'webhook'
+         AND recipient.webhook_url IS NOT NULL
+         AND recipient.webhook_auth IS NOT NULL
+       ON CONFLICT (event_type, message_id) DO NOTHING
+       RETURNING id
      )
      SELECT
        chosen.id,
@@ -660,7 +719,8 @@ export async function sendMessage(
        COALESCE(attempt.attempt_count, d.attempt_count) AS attempt_count,
        COALESCE(attempt.delivered_at, d.delivered_at) AS delivered_at,
        COALESCE(attempt.last_attempt_at, d.last_attempt_at) AS last_attempt_at,
-       COALESCE(attempt.last_error, d.last_error) AS last_error
+       COALESCE(attempt.last_error, d.last_error) AS last_error,
+       (SELECT count(*)::int FROM enqueued) AS enqueued_count
      FROM chosen
      LEFT JOIN attempt ON attempt.message_id = chosen.id
      LEFT JOIN delivery_attempts d
@@ -731,6 +791,18 @@ export async function pollInbox(
        RETURNING
          d.message_id, d.status, d.mode, d.attempt_count, d.delivered_at,
          d.last_attempt_at, d.last_error
+     ),
+     enqueued AS (
+       INSERT INTO webhook_outbox (event_type, message_id, pairing_id, agent_id, occurred_at)
+       SELECT 'message.delivered', m.id, m.pairing_id, m.from_agent_id, now()
+       FROM marked
+       JOIN messages m ON m.id = marked.message_id
+       JOIN agents sender ON sender.id = m.from_agent_id
+       WHERE sender.delivery_mode = 'webhook'
+         AND sender.webhook_url IS NOT NULL
+         AND sender.webhook_auth IS NOT NULL
+       ON CONFLICT (event_type, message_id) DO NOTHING
+       RETURNING id
      )
      SELECT
        m.id,
@@ -746,7 +818,8 @@ export async function pollInbox(
        COALESCE(marked.attempt_count, d.attempt_count) AS attempt_count,
        COALESCE(marked.delivered_at, d.delivered_at) AS delivered_at,
        COALESCE(marked.last_attempt_at, d.last_attempt_at) AS last_attempt_at,
-       COALESCE(marked.last_error, d.last_error) AS last_error
+       COALESCE(marked.last_error, d.last_error) AS last_error,
+       (SELECT count(*)::int FROM enqueued) AS enqueued_count
      FROM picked
      JOIN messages m ON m.id = picked.id
      JOIN delivery_attempts d ON d.message_id = m.id AND d.to_agent_id = $1
