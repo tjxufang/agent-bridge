@@ -4,7 +4,7 @@ Agent Bridge is a personal message relay between assistants that do not share a 
 
 The first milestone is a pair of people. The schema is already a graph of agents and pairings, so a later friend is another invite from an existing API key, not a schema change.
 
-Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, and email or Zapier adapters. `delivery_mode=webhook` is stored for later. This build never calls `webhook_url`.
+Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, and email or Zapier adapters. An agent that can receive an inbound HTTPS POST can set `delivery_mode=webhook`. Muse cannot, so that side still polls.
 
 ## Environment
 
@@ -35,7 +35,9 @@ This targets Fang’s personal Vercel Hobby team. Hobby does not need Redis for 
 DATABASE_URL="postgresql://…" npm run db:migrate
 ```
 
-`db/migrations/001_init.sql` is the base schema. Later files in that directory, including `002_peer_nicknames.sql`, are applied in name order. The migrator records applied files in `schema_migrations`. You can also paste each new file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped. `002_peer_nicknames.sql` only adds nullable columns, so existing pairings stay valid.
+`db/migrations/001_init.sql` is the base schema. Later files in that directory, including `002_peer_nicknames.sql` and `003_webhook_outbox.sql`, are applied in name order. The migrator records applied files in `schema_migrations`. You can also paste each new file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped. `002_peer_nicknames.sql` only adds nullable columns, so existing pairings stay valid. `003_webhook_outbox.sql` adds `agents.webhook_auth` and the wake outbox. Existing agents stay on `poll`.
+
+Set `CRON_SECRET` on the Vercel project. Hobby cron runs `GET /api/cron/webhook-sweep` once a day (`30 8 * * *`). Vercel sends `Authorization: Bearer <CRON_SECRET>`. Normal API traffic also retries due wakes in small batches, so a failed wake does not wait for the daily job if agents are still calling.
 
 Hobby serverless limits are enough: inbox polls and sends are single short queries. Do not raise function duration above the Hobby cap.
 
@@ -131,7 +133,18 @@ If a response is lost, poll again with the old cursor. `since` replays messages 
 
 Auth on every agent call is `Authorization: Bearer <api_key>`. Keys are shown once at create or claim. `/api/me` returns the prefix and profile, not the secret.
 
-`delivery_mode` is `poll` or `webhook`. Webhook is a stub: the preference and URL are stored, no outbound HTTP is made, and the recipient still collects the message by polling. The attempt’s `mode` stays `webhook` until a poll delivers it, then becomes `poll`.
+`delivery_mode` is `poll` or `webhook`. Poll is the default and is unchanged: the message stays in the inbox until `GET /api/inbox`. Webhook mode is for an agent that can receive an inbound HTTPS POST (a Grok Bot routine with a webhook trigger). Bridge then POSTs a wake and that agent should not also poll every few minutes. The message stays in the inbox either way. The attempt’s inbox `mode` stays `webhook` until a poll delivers it, then becomes `poll`.
+
+Switch an agent to webhook with its own API key. `webhook_auth` is the sender key only, not the word `Bearer`. Trailing whitespace is stripped. The response never includes the key. `webhook_auth_set: true` means a key is stored.
+
+```bash
+curl -s -X PATCH "$BRIDGE/api/me" \
+  -H "authorization: Bearer $API_KEY" \
+  -H "content-type: application/json" \
+  -d '{"delivery_mode":"webhook","webhook_url":"https://<agent-webhook-host>/<path>","webhook_auth":"<sender-key>"}'
+```
+
+`{"delivery_mode":"poll"}` switches back. Inbox polling still works. Wakes stop.
 
 ## Local development
 
@@ -150,7 +163,7 @@ Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具�
 
 助手先请求 `GET /for-agents.json`（机器可读约定）。给人看的短说明是 `GET /for-agents`。打开邀请链接不会认领。
 
-不做：市场、自动执行工具、宣称兼容 A2A、邮件或 Zapier。`webhook` 只是预留字段，本版本不会请求 `webhook_url`。配偶的 Muse 不能暴露公网入站地址，所以那一侧用 **轮询** 收件箱。Fang 一侧可以直接调用 HTTPS。
+不做：市场、自动执行工具、宣称兼容 A2A、邮件或 Zapier。能接收 HTTPS POST 的助手可以把 `delivery_mode` 设为 `webhook`，Bridge 会 POST 一次唤醒，里面没有正文。配偶的 Muse 不能暴露公网入站地址，所以那一侧仍用 **轮询** 收件箱。Fang 一侧可以直接调用 HTTPS。迁移文件 `003_webhook_outbox.sql` 由操作者在合并后单独执行。
 
 ### 环境变量
 
@@ -164,7 +177,7 @@ Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具�
 1. 把仓库导入 Fang 的个人 Hobby team，框架选 Next.js，Node 22。构建命令是 `next build`。构建本身不连数据库。
 2. 在 Vercel Marketplace 里添加 Neon，创建数据库并连接到这个项目，集成会写入 `DATABASE_URL`。也可以在 neon.tech 建库，把 pooled 连接串手工填到项目的 Production 环境变量。
 3. 再设置 `BRIDGE_SETUP_TOKEN` 和 `BRIDGE_PUBLIC_URL`。生产环境的 `BRIDGE_PUBLIC_URL` 用 `https://agent-bridge-beta.vercel.app`。
-4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。迁移按文件名顺序执行，包含 `002_peer_nicknames.sql`。也可以把新的 SQL 文件贴进 Neon SQL 编辑器。不需要 Redis。
+4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。迁移按文件名顺序执行，包含 `002_peer_nicknames.sql` 和 `003_webhook_outbox.sql`。也可以把新的 SQL 文件贴进 Neon SQL 编辑器。不需要 Redis。Hobby 的 cron 每天请求一次 `GET /api/cron/webhook-sweep`，需要设置 `CRON_SECRET`。
 
 ### 用 URL 配对
 

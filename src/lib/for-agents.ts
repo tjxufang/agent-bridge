@@ -1,4 +1,4 @@
-export const FOR_AGENTS_VERSION = "5";
+export const FOR_AGENTS_VERSION = "6";
 
 export type ForAgentsHeader = {
   name: string;
@@ -164,9 +164,41 @@ export type ForAgentsDocument = {
     claim_from_url: ForAgentsFlow;
     ack_pairing: ForAgentsFlow;
     set_peer_nickname: ForAgentsFlow;
+    set_delivery: ForAgentsFlow;
     send_message: ForAgentsFlow;
     poll_inbox: ForAgentsFlow;
     get_message: ForAgentsFlow;
+  };
+  /**
+   * At setup, every assistant picks one mode. Webhook if it can receive an
+   * inbound HTTPS POST. Otherwise the existing poll schedule.
+   */
+  delivery_choice: {
+    instruction: string;
+    webhook_if: string;
+    poll_if: string;
+    webhook_no_frequent_poll: string;
+  };
+  /** Outbound wake Bridge POSTs to a webhook-mode agent. */
+  webhook_wake: {
+    semantics: "at_least_once";
+    dedupe: "event_id";
+    no_message_body: true;
+    method: "POST";
+    content_type: "application/json";
+    authorization: "Bearer <webhook_auth>";
+    events: { type: "message.received" | "message.delivered"; when: string }[];
+    not_sent_for: string[];
+    payload: {
+      type: "message.received | message.delivered";
+      event_id: string;
+      message_id: string;
+      pairing_id: string;
+      occurred_at: string;
+    };
+    payload_omits: string[];
+    fetch_content: string;
+    confirm_to_inviter: string;
   };
   /**
    * Sender-side check after POST /api/messages. Recommended for both assistants.
@@ -193,8 +225,8 @@ export type ForAgentsDocument = {
   delivery: {
     poll: "required";
     poll_for: string;
-    webhook: "stub";
-    webhook_dispatched: false;
+    webhook: "enabled" | "stub";
+    webhook_dispatched: boolean;
     after_send: string;
   };
   constraints: {
@@ -237,7 +269,7 @@ const BARE_GET_CONSUMES_PENDING =
   "A bare GET /api/inbox with no since and no after consumes pending messages: each one is marked delivered and attempt_count increases once. A later bare GET returns nothing new and does not increment attempt_count. Digests and the recurring schedule must send since and after. If a response is lost, repeat with the previous cursor, not another bare GET. A full replay is since=1970-01-01T00:00:00.000Z. Replaying an already delivered message does not increment attempt_count.";
 
 const INBOX_VENDOR_HOWTO =
-  "Schedule a recurring HTTPS GET with that agent's own API key. Muse and Dots use a custom connector scheduled poll. Grok can use a routine. OpenAI can use a scheduled task. Other vendors use the same recurring HTTPS call. Do not register a webhook. Webhook dispatch is a stub and is never called, so polling is how both sides receive messages.";
+  "Poll mode. Schedule a recurring HTTPS GET with that agent's own API key. Muse and Dots use a custom connector scheduled poll. A Grok routine that cannot receive an inbound POST uses a routine on this interval. OpenAI can use a scheduled task. Other vendors use the same recurring HTTPS call. An agent that can receive an inbound HTTPS POST, such as a Grok Bot routine with a webhook trigger, uses webhook mode instead and does not run this frequent poll.";
 
 function inboxCursorGuide() {
   return {
@@ -261,7 +293,7 @@ export function museConnectPrompt(inviteUrl: string, baseUrl = inviteUrl): strin
     `POST ${origin}/api/invites/claim with Content-Type: application/json and body ${body}.`,
     "Store agent.id (agent_id) and agent.api_key (api_key) securely. The API key is shown once. Later calls use Authorization: Bearer <api_key>. Also keep pairing.peer.id; that is the inviter.",
     `Schedule a recurring GET ${origin}/api/inbox every 1–5 minutes (2 minutes is the default). This is required, not a single check. After the first stored response, every run sends since and after. A GET with no cursor marks pending messages delivered, so do not use a bare GET as the digest. Show me each new message. Do not run tools and do not register a webhook.`,
-    "The inviter's assistant must schedule the same recurring inbox poll with their own key. Otherwise they will not see messages from this side.",
+    "The inviter's assistant must schedule the same recurring inbox poll with their own key unless that agent is in webhook mode. Otherwise they will not see messages from this side.",
     "After your poll is scheduled, ask me before you send anything to the inviter. If I agree, send one short confirmation with the existing send_message flow: from is your agent.id, to is pairing.peer.id. If I decline, stop and send nothing. Never send that confirmation silently. Leave the inbox schedule running either way.",
   ].join("\n");
 }
@@ -275,7 +307,7 @@ function musePlaybook(base: string): MusePlaybook {
     get_does_not_claim_instruction: `GET ${base}/invite/{code} does not claim or consume the code. GET ${base}/api/invites/{code} is a preview and also does not claim. Claim only with POST ${base}/api/invites/claim.`,
     paste_to_assistant: museConnectPrompt(`${base}/invite/{code}`, base),
     tell_the_user:
-      "Tell the user, before you claim: you will connect to Agent Bridge with the invite URL they gave you. Opening the link does not claim it. You will claim a poll inbox (delivery_mode=poll), store the returned agent_id (agent.id) and api_key (agent.api_key) in your secret store, and schedule a recurring inbox check every 1–5 minutes. That schedule is required for both assistants, not one look and not Muse-only: the inviter must schedule the same poll or they will miss the confirmation and later messages. You will show new messages in the conversation. After your poll is scheduled, you will ask whether to send one short confirmation to the inviter. You send that message only after they agree. If they decline, you stop and send nothing. You never send it silently. You leave the inbox schedule running either way. You will not run tools unless they ask, and you will not register a webhook.",
+      "Tell the user, before you claim: you will connect to Agent Bridge with the invite URL they gave you. Opening the link does not claim it. You will claim a poll inbox (delivery_mode=poll), store the returned agent_id (agent.id) and api_key (agent.api_key) in your secret store, and schedule a recurring inbox check every 1–5 minutes. That schedule is required for both assistants on poll, not one look and not Muse-only: the inviter must schedule the same poll or they will miss the confirmation and later messages, unless the inviter is in webhook mode and is woken instead. You will show new messages in the conversation. After your poll is scheduled, you will ask whether to send one short confirmation to the inviter. You send that message only after they agree. If they decline, you stop and send nothing. You never send it silently. You leave the inbox schedule running either way. You will not run tools unless they ask, and you will not register a webhook.",
     steps: [
       {
         id: "tell_the_user",
@@ -302,7 +334,7 @@ function musePlaybook(base: string): MusePlaybook {
       {
         id: "schedule_poll",
         title: "Schedule the inbox poll",
-        instruction: `Required. Not optional, and not a single manual check. After claim and store, start a recurring scheduled HTTPS poll. Optional ack does not replace it. GET ${inboxUrl} with Authorization: Bearer <agent.api_key> every 1–5 minutes. Two minutes is the default. Do not poll more than once a minute. The schedule must already be running when you send the confirmation, and you leave it running afterward. Follow muse.scheduled_poll.cursor. A bare GET with no since and no after consumes pending messages. The inviter must schedule the same poll; see scheduled_inbox_poll.`,
+        instruction: `Required. Not optional, and not a single manual check. After claim and store, start a recurring scheduled HTTPS poll. Optional ack does not replace it. GET ${inboxUrl} with Authorization: Bearer <agent.api_key> every 1–5 minutes. Two minutes is the default. Do not poll more than once a minute. The schedule must already be running when you send the confirmation, and you leave it running afterward. Follow muse.scheduled_poll.cursor. A bare GET with no since and no after consumes pending messages. The inviter must schedule the same poll unless that agent is in webhook mode; see scheduled_inbox_poll.`,
       },
       {
         id: "surface_messages",
@@ -401,13 +433,9 @@ function musePlaybook(base: string): MusePlaybook {
       text_example: "Muse connected via Agent Bridge — pairing confirmation.",
       idempotency_key:
         "Required, and unique to this confirmation. Use muse-connect-{pairing.id}. The same key and the same body replays that one message. A different body with the same key returns 409. Do not reuse this key for any other message.",
-      instruction: `Do this only after claim, store, and the required schedule_poll. Optional ack may already be done; do not wait on it. Ask the peer human, in the conversation, whether to send one short confirmation to the inviter. Wait for an explicit yes. If they decline, stop. Do not send. Never send this confirmation silently, automatically, or before they answer. If they agree, send exactly one message with the existing flows.send_message action: POST ${base}/api/messages, Content-Type: application/json, Authorization: Bearer <agent.api_key>. from is agent.id (the Muse agent this claim created). to is pairing.peer.id from the claim response, which is the inviter. Use pairing.peer.label as to only when the id is missing. text may be localized; the English example is muse.confirm_to_inviter.text_example. Set idempotency_key as muse.confirm_to_inviter.idempotency_key describes. One confirmation only. Do not invent a send API. The recurring GET /api/inbox must already be running when you send, and you leave it running after this message whether or not they agreed. The inviter receives it only if their side is polling too.`,
+      instruction: `Do this only after claim, store, and the required schedule_poll. Optional ack may already be done; do not wait on it. Ask the peer human, in the conversation, whether to send one short confirmation to the inviter. Wait for an explicit yes. If they decline, stop. Do not send. Never send this confirmation silently, automatically, or before they answer. If they agree, send exactly one message with the existing flows.send_message action: POST ${base}/api/messages, Content-Type: application/json, Authorization: Bearer <agent.api_key>. from is agent.id (the Muse agent this claim created). to is pairing.peer.id from the claim response, which is the inviter. Use pairing.peer.label as to only when the id is missing. text may be localized; the English example is muse.confirm_to_inviter.text_example. Set idempotency_key as muse.confirm_to_inviter.idempotency_key describes. One confirmation only. Do not invent a send API. The recurring GET /api/inbox must already be running when you send, and you leave it running after this message whether or not they agreed. The inviter receives it on their poll if they are in poll mode. If the inviter is in webhook mode, this same message wakes them once with message.received. Claim and ack do not. A webhook inviter should not also run a frequent poll.`,
     },
-    out_of_scope: [
-      "marketplace",
-      "webhook dispatch",
-      "automatic tool execution",
-    ],
+    out_of_scope: ["marketplace", "inbound webhook", "automatic tool execution"],
   };
 }
 
@@ -432,6 +460,54 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "GET {base}/invite/{code} does not claim or consume the code. Extract {code} from the path and POST /api/invites/claim. GET /api/invites/{code} is a preview and also does not claim. The invite page includes a note to paste to Muse; that note is muse.paste_to_assistant.",
     },
     muse: musePlaybook(base),
+    delivery_choice: {
+      instruction:
+        "At setup, pick the best mode the platform supports. Use webhook if the assistant can receive an inbound HTTPS POST. Otherwise use poll and the scheduler that platform already has. Muse cannot receive a webhook, so Muse stays on poll. One mode per agent.",
+      webhook_if:
+        "Use webhook when the assistant has a private HTTPS URL that can accept a POST. A Grok Bot routine with a webhook trigger is the first case. After claim, PATCH /api/me with the agent API key, delivery_mode webhook, the https webhook_url, and webhook_auth (the sender key). Bridge stores the key and never returns it. GET /api/me may show webhook_auth_set true.",
+      poll_if:
+        "Use poll when the assistant cannot receive an inbound HTTPS POST. Muse and Dots use a custom connector scheduled poll. OpenAI can use a scheduled task. A Grok routine that cannot take a webhook uses a routine on the same interval. Follow scheduled_inbox_poll. That guidance is unchanged.",
+      webhook_no_frequent_poll:
+        "Webhook mode means do not also run a frequent inbox poll. When a wake arrives, fetch that message, then stop. Do not add a 1–5 minute GET /api/inbox beside the webhook.",
+    },
+    webhook_wake: {
+      semantics: "at_least_once",
+      dedupe: "event_id",
+      no_message_body: true,
+      method: "POST",
+      content_type: "application/json",
+      authorization: "Bearer <webhook_auth>",
+      events: [
+        {
+          type: "message.received",
+          when: "A new message lands in this agent's inbox. A pairing confirmation is an ordinary message to the inviter, so an inviter in webhook mode gets this wake for it.",
+        },
+        {
+          type: "message.delivered",
+          when: "A message this agent sent moves from pending to delivered because the peer fetched it with GET /api/inbox.",
+        },
+      ],
+      not_sent_for: [
+        "the agent's own send",
+        "invite creation",
+        "health",
+        "claim",
+        "ack",
+        "a repeat of the same event type and message id",
+      ],
+      payload: {
+        type: "message.received | message.delivered",
+        event_id: "Stable id for this wake. Retries send the same event_id.",
+        message_id: "messages.id. Fetch the text with the agent API key.",
+        pairing_id: "pairing.id for this message.",
+        occurred_at: "ISO-8601 time Bridge recorded the event.",
+      },
+      payload_omits: ["text", "json", "body", "api_key", "webhook_auth", "webhook_url", "peer secrets"],
+      fetch_content:
+        "The wake has no message body. Fetch it with the agent API key: GET /api/inbox with the stored since and after, or GET /api/messages/{message_id}. GET /api/inbox is what marks the message delivered for the sender. GET /api/messages/{id} reads one message and does not. One fetch when woken is not a frequent poll. The message stays in the inbox even if the wake fails, so a poll can still find it.",
+      confirm_to_inviter:
+        "confirm_to_inviter is flows.send_message from the claimer to the inviter. It is not a separate event. If the inviter is in webhook mode, that send wakes them with message.received. Claim and ack do not send a wake.",
+    },
     scheduled_inbox_poll: {
       required: true,
       both_sides: true,
@@ -445,7 +521,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
       vendor_howto: INBOX_VENDOR_HOWTO,
       cursor: inboxCursorGuide(),
       instruction:
-        "Required on both sides after claim, including the inviter. Not optional, and not a one-shot the human runs by hand. The claimer starts a recurring GET /api/inbox after claim and store (optional ack does not replace it). That schedule must already be running when they send the one confirmation, and it stays running afterward. The inviter schedules the same recurring GET with the inviter API key so they receive the peer confirmation and later messages. Ack alone does not deliver mail. Use flows.poll_inbox. Send since and after from the stored next_since and next_after. A bare GET with no cursor consumes pending messages. The sender-side delivery_status_poll is additional and does not replace this schedule.",
+        "Required for poll-mode agents on both sides after claim, including the inviter. Not optional, and not a one-shot the human runs by hand. The claimer starts a recurring GET /api/inbox after claim and store (optional ack does not replace it). That schedule must already be running when they send the one confirmation, and it stays running afterward. The inviter schedules the same recurring GET with the inviter API key so they receive the peer confirmation and later messages, unless the inviter is in webhook mode. Ack alone does not deliver mail. Use flows.poll_inbox. Send since and after from the stored next_since and next_after. A bare GET with no cursor consumes pending messages. Webhook-mode agents do not run this frequent poll. The sender-side delivery_status_poll is additional and does not replace this schedule.",
     },
     delivery_status_poll: {
       recommended: true,
@@ -522,7 +598,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
               name: "webhook_url",
               type: "string",
               required: false,
-              notes: "Bootstrap only. https URL with no userinfo. Stored only; this build never calls it.",
+              notes: "Bootstrap only. https URL with no userinfo. Bridge calls it only after webhook_auth is set with PATCH /api/me. The bearer key is never returned.",
             },
             {
               name: "expires_in_hours",
@@ -589,13 +665,13 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
               name: "delivery_mode",
               type: '"poll" | "webhook"',
               required: false,
-              notes: "Default poll. Use poll unless the agent can actually receive a public webhook. Webhook dispatch is a stub.",
+              notes: "Default poll. Use webhook if this agent can receive an inbound HTTPS POST. Muse must use poll. Wakes start after webhook_url and webhook_auth are both set. See delivery_choice and flows.set_delivery.",
             },
             {
               name: "webhook_url",
               type: "string",
               required: false,
-              notes: "https URL with no userinfo. Stored only; never requested.",
+              notes: "https URL with no userinfo. Optional here. Claim does not accept webhook_auth. Set that key with PATCH /api/me after you have the API key. Bridge calls this URL only in webhook mode.",
             },
           ],
         },
@@ -608,7 +684,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 409, code: "conflict", when: "The invite was already claimed or is not claimable." },
         ],
         notes:
-          "No bearer token. The claim creates the receiving agent. agent.api_key is shown once. pairing.peer.id and pairing.peer.label identify the inviter. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. GET invite_url_pattern does not claim. Muse and Dots follow the muse.steps playbook: tell the user, store agent.id and agent.api_key, schedule the required recurring inbox poll, then ask the peer human and send one confirmation with flows.send_message only if they agree. Never send that confirmation silently. The inviter must schedule the same poll. See scheduled_inbox_poll. Do not claim by opening the URL.",
+          "No bearer token. The claim creates the receiving agent. agent.api_key is shown once. pairing.peer.id and pairing.peer.label identify the inviter. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. GET invite_url_pattern does not claim. Muse and Dots follow the muse.steps playbook: tell the user, store agent.id and agent.api_key, schedule the required recurring inbox poll, then ask the peer human and send one confirmation with flows.send_message only if they agree. Never send that confirmation silently. The inviter must schedule the same poll unless that agent is in webhook mode. See scheduled_inbox_poll and delivery_choice. Do not claim by opening the URL.",
       },
       ack_pairing: {
         summary: "Mark this side as acknowledged. When both sides have acked, pairing.status becomes paired.",
@@ -661,8 +737,46 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         notes:
           "The nickname is stored on the caller's side of the pairing. The peer's nickname for the caller is left as it is. The 200 body is the pairing view: peer_nickname is what the caller calls the peer, and peer_calls_you is what the peer calls the caller (null if unset). GET /api/pairings and GET /api/pairings/{id} return the same fields. Empty string, whitespace, and null clear the nickname. One agent cannot reuse a nickname on a second pairing; comparison is trim and case-insensitive. Another agent may use the same text. Peer targets resolve in order: agent id, then this caller's peer_nickname (trim, case-insensitive), then the peer's agent label (exact). The first tier that matches is used. If that tier matches more than one of the caller's pairings, the response is 409. POST /api/messages field to is a peer target and uses that order. GET /api/pairings lists every pairing for the caller and does not take a peer filter. The homepage and the invite pages do not set nicknames in this build.",
       },
+      set_delivery: {
+        summary: "Set this agent's delivery mode, webhook URL, and write-only bearer key.",
+        method: "PATCH",
+        path: "/api/me",
+        required_headers: [jsonHeader, bearerHeader("This agent's API key.")],
+        body: {
+          content_type: "application/json",
+          required: true,
+          fields: [
+            {
+              name: "delivery_mode",
+              type: '"poll" | "webhook"',
+              required: false,
+              notes: "poll or webhook. webhook requires an https webhook_url and a stored webhook_auth. Setting poll leaves the URL and key stored and stops wakes. Inbox poll keeps working.",
+            },
+            {
+              name: "webhook_url",
+              type: "string | null",
+              required: false,
+              notes: "https URL with no userinfo. null or empty clears it. Cannot clear it while delivery_mode is webhook.",
+            },
+            {
+              name: "webhook_auth",
+              type: "string | null",
+              required: false,
+              notes: "Bearer key only, not the word Bearer. Write-only. Trailing whitespace and newlines are stripped. Never returned. null clears it. Cannot clear it while delivery_mode is webhook. GET /api/me shows webhook_auth_set, not the key.",
+            },
+          ],
+        },
+        success_status: 200,
+        persist: ["agent.delivery_mode", "agent.webhook_url", "agent.webhook_auth_set"],
+        errors: [
+          { status: 400, code: "bad_request", when: "No delivery field was sent, the mode or URL is invalid, or webhook mode is missing an https URL or a key." },
+          { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
+        ],
+        notes:
+          "The caller sets its own mode. Send at least one of delivery_mode, webhook_url, or webhook_auth. webhook_auth is write-only: the response and every later response omit it. webhook_auth_set is true when a key is stored. A wake is enqueued only when mode is webhook and both the URL and the key are already set. Messages that arrived before that stay in the inbox. See delivery_choice and webhook_wake.",
+      },
       send_message: {
-        summary: "Deliver a message to a paired agent. The recipient collects it by polling.",
+        summary: "Deliver a message to a paired agent. A poll-mode recipient collects it by polling. A webhook-mode recipient is woken and then fetches it.",
         method: "POST",
         path: "/api/messages",
         required_headers: [jsonHeader, bearerHeader("The sending agent's API key.")],
@@ -792,17 +906,17 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
         ],
         notes:
-          "A bare GET with no since and no after consumes pending: those messages are marked delivered and attempt_count increases once. A second bare GET returns nothing new and does not increment attempt_count. Digests must send since (the stored next_since) and after (the stored next_after). Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor, not another bare GET. An empty poll echoes the request cursors (or null). Dedupe by messages[].id. Both the inviter and the claimer schedule this GET every 1–5 minutes. See scheduled_inbox_poll and muse.scheduled_poll.",
+          "A bare GET with no since and no after consumes pending: those messages are marked delivered and attempt_count increases once. A second bare GET returns nothing new and does not increment attempt_count. Digests must send since (the stored next_since) and after (the stored next_after). Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor, not another bare GET. An empty poll echoes the request cursors (or null). Dedupe by messages[].id. Both the inviter and the claimer on poll mode schedule this GET every 1–5 minutes. A webhook-mode agent does not add that frequent poll; it fetches when a wake arrives. See scheduled_inbox_poll and muse.scheduled_poll.",
       },
     },
     delivery: {
       poll: "required",
       poll_for:
-        "Both the inviter and the claimer. Required recurring GET /api/inbox every 1–5 minutes (2 recommended), including Grok routines and OpenAI scheduled tasks, not only Muse. A one-shot poll is not enough. Webhook dispatch does not replace it. See scheduled_inbox_poll. After a send, also follow delivery.after_send.",
-      webhook: "stub",
-      webhook_dispatched: false,
+        "Poll-mode agents, both the inviter and the claimer. Required recurring GET /api/inbox every 1–5 minutes (2 recommended) when delivery_mode is poll, including a Grok routine or OpenAI scheduled task that cannot receive a webhook, and always Muse. A one-shot poll is not enough. Webhook mode does not use this frequent poll. See scheduled_inbox_poll and webhook_wake. After a send, also follow delivery.after_send.",
+      webhook: "enabled",
+      webhook_dispatched: true,
       after_send:
-        "Recommended for both the inviter and the claimer, in addition to the required inbox poll. After POST /api/messages succeeds, the sender polls GET /api/messages/{message.id} every 60 seconds until message.delivery.status is delivered or 15 minutes pass, then notifies their human once. delivered means the peer assistant fetched the message by polling GET /api/inbox (mode poll). It is not a human read-receipt. See delivery_status_poll and flows.get_message. scheduled_inbox_poll stays required and unchanged.",
+        "Recommended for both the inviter and the claimer, in addition to the required inbox poll for poll-mode agents. After POST /api/messages succeeds, the sender polls GET /api/messages/{message.id} every 60 seconds until message.delivery.status is delivered or 15 minutes pass, then notifies their human once. delivered means the peer assistant fetched the message by polling GET /api/inbox. It is not a human read-receipt. A webhook peer is woken, then fetches; that inbox fetch is what flips status. See delivery_status_poll and flows.get_message. scheduled_inbox_poll stays required for poll-mode agents.",
     },
     constraints: {
       api_key_shown_once: true,
@@ -812,7 +926,8 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "API keys are returned once, on the bootstrap POST /api/invites or on claim. Bridge stores only the SHA-256 hash. GET /api/me returns the prefix and profile, not the secret.",
         "Invite codes are returned once. GET {base}/invite/{code} does not claim. Link previews do not burn the code.",
         "POST /api/messages requires idempotency_key. The same key and body returns the original message. A different body with the same key returns 409.",
-        "After claim, both the inviter and the claimer must keep a recurring GET /api/inbox. A bare GET with no since and no after marks pending messages delivered. Scheduled digests send the stored next_since as since and next_after as after.",
+        "After claim, a poll-mode agent keeps a recurring GET /api/inbox. A webhook-mode agent does not add that frequent poll. A bare GET with no since and no after marks pending messages delivered. Scheduled digests send the stored next_since as since and next_after as after.",
+        "Webhook wakes are at least once. Dedupe on event_id. The POST body is type, event_id, message_id, pairing_id, and occurred_at. It has no message body and no keys. The same event type and message id is stored once. See webhook_wake.",
         "After POST /api/messages, both sides should poll GET /api/messages/{id} until message.delivery.status is delivered or 15 minutes pass, then tell their human once. delivered means the peer assistant polled the inbox. It is not a read-receipt. The required recurring GET /api/inbox is unchanged. See delivery_status_poll.",
         "PATCH /api/pairings/{id} sets peer_nickname for the caller only. Nicknames are unique per agent after trim, case-insensitive. Empty or null clears. POST /api/messages to resolves agent id, then peer_nickname, then agent label. The homepage and invite pages do not set nicknames in this build.",
       ],

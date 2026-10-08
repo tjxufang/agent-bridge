@@ -18,11 +18,13 @@ import {
   previewInvite,
   sendMessage,
   setPeerNickname,
+  updateAgentDelivery,
   type Agent,
   type Delivery,
   type Message,
   type Pairing,
 } from "@/lib/bridge/store";
+import { cronAuthorized, sweepWebhookOutbox } from "@/lib/bridge/webhook";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LABEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -105,6 +107,7 @@ function toPublicAgent(agent: Agent, apiKey?: string) {
     vendor: agent.vendor,
     delivery_mode: agent.deliveryMode,
     webhook_url: agent.webhookUrl,
+    webhook_auth_set: agent.webhookAuthSet,
     api_key_prefix: agent.apiKeyPrefix,
     ...(apiKey ? { api_key: apiKey } : {}),
   };
@@ -154,18 +157,9 @@ function parseAgentFields(body: Record<string, unknown>, requireIdentity: boolea
 
   let webhookUrl: string | null = null;
   if (body.webhook_url != null && body.webhook_url !== "") {
-    if (typeof body.webhook_url !== "string") {
-      return jsonError(400, "bad_request", "webhook_url must be an https URL");
-    }
-    try {
-      const url = new URL(body.webhook_url);
-      if (url.protocol !== "https:" || url.username || url.password) {
-        return jsonError(400, "bad_request", "webhook_url must be https and must not include credentials");
-      }
-      webhookUrl = url.toString();
-    } catch {
-      return jsonError(400, "bad_request", "webhook_url must be an https URL");
-    }
+    const parsedUrl = parseWebhookUrl(body.webhook_url);
+    if (isResponse(parsedUrl)) return parsedUrl;
+    webhookUrl = parsedUrl;
   }
 
   return {
@@ -175,6 +169,42 @@ function parseAgentFields(body: Record<string, unknown>, requireIdentity: boolea
     deliveryMode,
     webhookUrl,
   };
+}
+
+const WEBHOOK_AUTH_MAX = 2000;
+
+function parseWebhookUrl(value: unknown): string | null | Response {
+  if (value === null || value === "") return null;
+  if (typeof value !== "string") {
+    return jsonError(400, "bad_request", "webhook_url must be an https URL");
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password) {
+      return jsonError(400, "bad_request", "webhook_url must be https and must not include credentials");
+    }
+    if (url.toString().length > 2000) {
+      return jsonError(400, "bad_request", "webhook_url must be an https URL");
+    }
+    return url.toString();
+  } catch {
+    return jsonError(400, "bad_request", "webhook_url must be an https URL");
+  }
+}
+
+/** Strip trailing whitespace. A trailing newline in the bearer value breaks the receiver. */
+function parseWebhookAuth(value: unknown): string | Response {
+  if (typeof value !== "string") {
+    return jsonError(400, "bad_request", "webhook_auth must be a string or null");
+  }
+  const stripped = value.replace(/\s+$/g, "");
+  if (stripped.length < 1 || stripped.length > WEBHOOK_AUTH_MAX) {
+    return jsonError(400, "bad_request", "webhook_auth must be 1-2000 characters");
+  }
+  if (/[\u0000-\u001F\u007F]/.test(stripped)) {
+    return jsonError(400, "bad_request", "webhook_auth must not contain control characters");
+  }
+  return stripped;
 }
 
 function parseExpiry(body: Record<string, unknown>): number | Response {
@@ -336,6 +366,71 @@ export async function getMe(request: Request, db: Db): Promise<Response> {
   const agent = await authenticate(db, request);
   if (isResponse(agent)) return agent;
   return json(200, { agent: toPublicAgent(agent) });
+}
+
+export async function patchMe(request: Request, db: Db): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  const body = await readJson(request);
+  if (isResponse(body)) return body;
+
+  const hasMode = Object.prototype.hasOwnProperty.call(body, "delivery_mode");
+  const hasUrl = Object.prototype.hasOwnProperty.call(body, "webhook_url");
+  const hasAuth = Object.prototype.hasOwnProperty.call(body, "webhook_auth");
+  if (!hasMode && !hasUrl && !hasAuth) {
+    return jsonError(400, "bad_request", "delivery_mode, webhook_url, or webhook_auth is required");
+  }
+
+  let deliveryMode = agent.deliveryMode;
+  if (hasMode) {
+    if (body.delivery_mode !== "poll" && body.delivery_mode !== "webhook") {
+      return jsonError(400, "bad_request", "delivery_mode must be poll or webhook");
+    }
+    deliveryMode = body.delivery_mode;
+  }
+
+  let webhookUrl = agent.webhookUrl;
+  if (hasUrl) {
+    const parsedUrl = parseWebhookUrl(body.webhook_url);
+    if (isResponse(parsedUrl)) return parsedUrl;
+    webhookUrl = parsedUrl;
+  }
+
+  let webhookAuth: string | null | undefined;
+  let authSet = agent.webhookAuthSet;
+  if (hasAuth) {
+    if (body.webhook_auth === null) {
+      webhookAuth = null;
+      authSet = false;
+    } else {
+      const parsedAuth = parseWebhookAuth(body.webhook_auth);
+      if (isResponse(parsedAuth)) return parsedAuth;
+      webhookAuth = parsedAuth;
+      authSet = true;
+    }
+  }
+
+  if (deliveryMode === "webhook") {
+    if (!webhookUrl) {
+      return jsonError(400, "bad_request", "webhook_url must be an https URL when delivery_mode is webhook");
+    }
+    if (!authSet) {
+      return jsonError(400, "bad_request", "webhook_auth is required when delivery_mode is webhook");
+    }
+  }
+
+  const updated = await updateAgentDelivery(db, agent.id, {
+    deliveryMode: hasMode ? deliveryMode : undefined,
+    webhookUrl: hasUrl ? webhookUrl : undefined,
+    webhookAuth,
+  });
+  if (!updated) return jsonError(500, "internal", "Internal error");
+  logEvent("delivery.updated", {
+    agent_id: updated.id,
+    delivery_mode: updated.deliveryMode,
+    webhook_auth_set: updated.webhookAuthSet,
+  });
+  return json(200, { agent: toPublicAgent(updated) });
 }
 
 export async function getPairings(request: Request, db: Db): Promise<Response> {
@@ -553,7 +648,7 @@ export async function getHealth(db: Db): Promise<Response> {
       ok: true,
       service: "agent-bridge",
       db: "ok",
-      webhook_dispatch: "stub",
+      webhook_dispatch: "enabled",
     });
   } catch {
     logEvent("health.failed", { db: "unavailable" });
@@ -561,7 +656,15 @@ export async function getHealth(db: Db): Promise<Response> {
       ok: false,
       service: "agent-bridge",
       db: "unavailable",
-      webhook_dispatch: "stub",
+      webhook_dispatch: "enabled",
     });
   }
+}
+
+export async function getWebhookSweep(request: Request, db: Db): Promise<Response> {
+  if (!cronAuthorized(request)) {
+    return jsonError(401, "unauthorized", "Invalid cron secret");
+  }
+  const result = await sweepWebhookOutbox(db, { limit: 4, maxHttpCalls: 4 });
+  return json(200, { ok: true, ...result });
 }

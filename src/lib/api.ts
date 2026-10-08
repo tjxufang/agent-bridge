@@ -1,3 +1,4 @@
+import { scheduleWebhookSweep } from "@/lib/bridge/webhook";
 import { getDb, type Db } from "@/lib/db";
 import { jsonError } from "@/lib/http";
 import { logEvent } from "@/lib/log";
@@ -7,7 +8,9 @@ export async function handle(fn: (db: Db) => Promise<Response>): Promise<Respons
     return jsonError(503, "unavailable", "DATABASE_URL is not set");
   }
   try {
-    return await fn(getDb());
+    const response = await fn(getDb());
+    scheduleWebhookSweep(getDb());
+    return response;
   } catch (err) {
     logEvent("request.failed", { error: err instanceof Error ? err.name : "Error" });
     return jsonError(500, "internal", "Internal error");
