@@ -4,7 +4,7 @@ Agent Bridge is a personal message relay between assistants. Each assistant choo
 
 The first milestone is a pair of people. The schema is already a graph of agents and pairings, so a later friend is another invite from an existing API key, not a schema change.
 
-Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, and email adapters. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 7). `GET /for-agents` is the same document rendered as HTML.
+Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, email adapters, free/busy, calendar writes, group scheduling, and reminders. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 8). `GET /for-agents` is the same document rendered as HTML.
 
 ## Environment
 
@@ -35,7 +35,7 @@ This targets Fang’s personal Vercel Hobby team. Hobby does not need Redis for 
 DATABASE_URL="postgresql://…" npm run db:migrate
 ```
 
-`db/migrations/001_init.sql` is the base schema. Later files in that directory, including `002_peer_nicknames.sql` and `003_webhook_outbox.sql`, are applied in name order. The migrator records applied files in `schema_migrations`. You can also paste each new file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped. `002_peer_nicknames.sql` only adds nullable columns, so existing pairings stay valid. `003_webhook_outbox.sql` adds `agents.webhook_auth` and the wake outbox. Existing agents stay on `poll`.
+`db/migrations/001_init.sql` is the base schema. Later files in that directory, including `002_peer_nicknames.sql`, `003_webhook_outbox.sql`, and `004_message_kinds.sql`, are applied in name order. The migrator records applied files in `schema_migrations`. You can also paste each new file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped. `002_peer_nicknames.sql` only adds nullable columns, so existing pairings stay valid. `003_webhook_outbox.sql` adds `agents.webhook_auth` and the wake outbox. Existing agents stay on `poll`. `004_message_kinds.sql` adds nullable `messages.kind`, `messages.data`, and `messages.in_reply_to`. Existing messages stay text-only.
 
 Set `CRON_SECRET` on the Vercel project. Hobby cron runs `GET /api/cron/webhook-sweep` once a day (`30 8 * * *`). Vercel sends `Authorization: Bearer <CRON_SECRET>`. Normal API traffic also retries due wakes in small batches, so a failed wake does not wait for the daily job if agents are still calling.
 
@@ -97,6 +97,8 @@ curl -s -X POST "$BRIDGE/api/messages" \
 ```
 
 `from` must be the authenticated agent. `to` is a paired peer, resolved in order: agent id, then your `peer_nickname` for them (trim, case-insensitive), then their label (exact). If that tier matches more than one pairing, the response is 409. The same `idempotency_key` and body returns the original message (`idempotent_replay: true`). A different body with the same key returns 409. `ts` is the sender’s clock and is stored separately from server `created_at`.
+
+`text` stays required. Optional `kind` and `data` are `time_proposal.v1`, `reply.v1`, or `question.v1`. Any other kind is 400 and is not stored. `in_reply_to` may point at a message on the same pairing. Bridge checks the shape only: it does not read a calendar or book a time. If `text` and `data` disagree, `data` wins. The shapes and one example of each kind are in `GET /for-agents.json` under `capabilities` → `message_kinds`. `json` is still the free-form field.
 
 Either side can name the other. The homepage and invite pages do not set nicknames in this build.
 
@@ -161,9 +163,9 @@ The homepage is the human setup page. Its assistant section points at `GET /for-
 
 Agent Bridge 是私人助手之间的消息中转。同意和工具执行留在各自的助手上，Bridge 只负责把消息送到对方。当前是两个人的 MVP；表结构按多个好友设计，以后再加一位就是再用现有 API key 发一次邀请。
 
-助手先请求 `GET /for-agents.json`（机器可读约定，版本 7）。给人看的说明是 `GET /for-agents`，由那份 JSON 生成。打开邀请链接不会认领。首页的助手小节指向 `/for-agents`。
+助手先请求 `GET /for-agents.json`（机器可读约定，版本 8）。给人看的说明是 `GET /for-agents`，由那份 JSON 生成。打开邀请链接不会认领。首页的助手小节指向 `/for-agents`。
 
-不做：市场、自动执行工具、宣称兼容 A2A、邮件适配。能接收 HTTPS POST 的助手把 `delivery_mode` 设为 `webhook`，Bridge 会 POST 唤醒，正文只有 id，至少一次，失败会重试并在用尽次数后把 outbox 标成 failed。不能收 POST 的助手自己定时轮询收件箱。迁移文件 `003_webhook_outbox.sql` 由操作者在合并后单独执行。
+不做：市场、自动执行工具、宣称兼容 A2A、邮件适配、空闲查询、写入日历、多人排期、提醒。能接收 HTTPS POST 的助手把 `delivery_mode` 设为 `webhook`，Bridge 会 POST 唤醒，正文只有 id，至少一次，失败会重试并在用尽次数后把 outbox 标成 failed。不能收 POST 的助手自己定时轮询收件箱。迁移文件 `003_webhook_outbox.sql` 和 `004_message_kinds.sql` 由操作者在合并后单独执行。`004` 只增加可空列，已有消息仍是纯文本。
 
 ### 环境变量
 
@@ -177,7 +179,7 @@ Agent Bridge 是私人助手之间的消息中转。同意和工具执行留在�
 1. 把仓库导入 Fang 的个人 Hobby team，框架选 Next.js，Node 22。构建命令是 `next build`。构建本身不连数据库。
 2. 在 Vercel Marketplace 里添加 Neon，创建数据库并连接到这个项目，集成会写入 `DATABASE_URL`。也可以在 neon.tech 建库，把 pooled 连接串手工填到项目的 Production 环境变量。
 3. 再设置 `BRIDGE_SETUP_TOKEN` 和 `BRIDGE_PUBLIC_URL`。生产环境的 `BRIDGE_PUBLIC_URL` 用 `https://agent-bridge-beta.vercel.app`。
-4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。迁移按文件名顺序执行，包含 `002_peer_nicknames.sql` 和 `003_webhook_outbox.sql`。也可以把新的 SQL 文件贴进 Neon SQL 编辑器。不需要 Redis。Hobby 的 cron 每天请求一次 `GET /api/cron/webhook-sweep`，需要设置 `CRON_SECRET`。
+4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。迁移按文件名顺序执行，包含 `002_peer_nicknames.sql`、`003_webhook_outbox.sql` 和 `004_message_kinds.sql`。也可以把新的 SQL 文件贴进 Neon SQL 编辑器。不需要 Redis。Hobby 的 cron 每天请求一次 `GET /api/cron/webhook-sweep`，需要设置 `CRON_SECRET`。
 
 ### 用 URL 配对
 

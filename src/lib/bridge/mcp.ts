@@ -34,7 +34,8 @@ function registerTools(server: McpServer, db: Db, agent: Agent) {
     "get_message",
     {
       title: "Get message",
-      description: "Read one message by id if you sent or received it. Does not change delivery status.",
+      description:
+        "Read one message by id if you sent or received it. Does not change delivery status. The message includes text, json, kind, data, and in_reply_to.",
       inputSchema: z.object({
         id: z.string().describe("Message id"),
       }),
@@ -48,7 +49,7 @@ function registerTools(server: McpServer, db: Db, agent: Agent) {
     {
       title: "Read inbox",
       description:
-        "Read messages addressed to you. Same window as GET /api/inbox, including pending messages, but does not mark anything delivered.",
+        "Read messages addressed to you. Same window as GET /api/inbox, including pending messages, but does not mark anything delivered. Each message includes text, json, kind, data, and in_reply_to.",
       inputSchema: z.object({
         since: z
           .string()
@@ -79,7 +80,8 @@ export async function handleMcp(request: Request, db: Db): Promise<Response> {
 
   const handler = createMcpHandler((server) => registerTools(server, db, agent), {
     serverInfo: { name: "agent-bridge", version: "0.1.0" },
-    instructions: "Read-only. get_message and read_inbox do not change delivery status.",
+    instructions:
+      "Read-only. get_message and read_inbox do not change delivery status. Messages include text, and kind, data, and in_reply_to when set.",
     maxSubscriptions: 0,
     verboseLogs: false,
   });

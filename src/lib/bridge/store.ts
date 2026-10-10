@@ -59,6 +59,12 @@ export type Message = {
   to: string;
   text: string;
   json: unknown;
+  /** Null on a text-only message. */
+  kind: string | null;
+  /** Validated kind payload. Null exactly when kind is null. */
+  data: unknown;
+  /** Message id on the same pairing, or null. */
+  inReplyTo: string | null;
   idempotencyKey: string;
   ts: string | null;
   createdAt: string;
@@ -635,11 +641,23 @@ function mapMessage(row: Row): Message {
     to: asString(row.to_agent_id),
     text: asString(row.body),
     json: asJson(row.payload),
+    kind: row.kind == null || row.kind === "" ? null : asString(row.kind),
+    data: row.kind == null || row.kind === "" ? null : asJson(row.data),
+    inReplyTo: row.in_reply_to == null || row.in_reply_to === "" ? null : asString(row.in_reply_to).toLowerCase(),
     idempotencyKey: asString(row.idempotency_key),
     ts: asIso(row.client_ts),
     createdAt: asIso(row.created_at) ?? new Date(0).toISOString(),
     delivery: mapDelivery(row),
   };
+}
+
+/** True when messageId is a message on pairingId. Does not distinguish missing from another pairing. */
+export async function messageOnPairing(db: Db, pairingId: string, messageId: string): Promise<boolean> {
+  const rows = await db.query(
+    `SELECT 1 AS ok FROM messages WHERE id = $1::uuid AND pairing_id = $2::uuid`,
+    [messageId, pairingId],
+  );
+  return rows.length > 0;
 }
 
 export type SendResult =
@@ -654,6 +672,9 @@ export async function sendMessage(
     toAgentId: string;
     text: string;
     payload: unknown;
+    kind: string | null;
+    data: Record<string, unknown> | null;
+    inReplyTo: string | null;
     idempotencyKey: string;
     clientTs: string | null;
     deliveryMode: DeliveryMode;
@@ -662,17 +683,18 @@ export async function sendMessage(
   const rows = await db.query(
     `WITH ins AS (
        INSERT INTO messages (
-         pairing_id, from_agent_id, to_agent_id, body, payload, idempotency_key, client_ts
+         pairing_id, from_agent_id, to_agent_id, body, payload, idempotency_key, client_ts,
+         kind, data, in_reply_to
        )
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::timestamptz)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::timestamptz, $9, $10::jsonb, $11::uuid)
        ON CONFLICT (from_agent_id, idempotency_key) DO NOTHING
        RETURNING
-         id, pairing_id, from_agent_id, to_agent_id, body, payload, idempotency_key,
+         id, pairing_id, from_agent_id, to_agent_id, body, payload, kind, data, in_reply_to, idempotency_key,
          client_ts, created_at, true AS inserted
      ),
      existing AS (
        SELECT
-         id, pairing_id, from_agent_id, to_agent_id, body, payload, idempotency_key,
+         id, pairing_id, from_agent_id, to_agent_id, body, payload, kind, data, in_reply_to, idempotency_key,
          client_ts, created_at, false AS inserted
        FROM messages
        WHERE from_agent_id = $2
@@ -710,6 +732,9 @@ export async function sendMessage(
        chosen.to_agent_id,
        chosen.body,
        chosen.payload,
+       chosen.kind,
+       chosen.data,
+       chosen.in_reply_to,
        chosen.idempotency_key,
        chosen.client_ts,
        chosen.created_at,
@@ -734,6 +759,9 @@ export async function sendMessage(
       input.idempotencyKey,
       input.clientTs,
       input.deliveryMode,
+      input.kind,
+      input.data == null ? null : JSON.stringify(input.data),
+      input.inReplyTo,
     ],
   );
   const row = rows[0];
@@ -810,6 +838,9 @@ export async function pollInbox(
        m.to_agent_id,
        m.body,
        m.payload,
+       m.kind,
+       m.data,
+       m.in_reply_to,
        m.idempotency_key,
        m.client_ts,
        m.created_at,
@@ -845,6 +876,9 @@ export async function readInbox(
        m.to_agent_id,
        m.body,
        m.payload,
+       m.kind,
+       m.data,
+       m.in_reply_to,
        m.idempotency_key,
        m.client_ts,
        m.created_at,
@@ -887,8 +921,8 @@ export async function getMessage(
 ): Promise<{ message: Message; attempts: DeliveryAttempt[] } | null> {
   const rows = await db.query(
     `SELECT
-       m.id, m.from_agent_id, m.to_agent_id, m.body, m.payload, m.idempotency_key,
-       m.client_ts, m.created_at,
+       m.id, m.from_agent_id, m.to_agent_id, m.body, m.payload, m.kind, m.data, m.in_reply_to,
+       m.idempotency_key, m.client_ts, m.created_at,
        d.status AS delivery_status,
        d.mode AS delivery_mode,
        d.attempt_count,
