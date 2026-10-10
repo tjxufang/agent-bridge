@@ -1,10 +1,10 @@
 # Agent Bridge
 
-Agent Bridge is a personal message relay between assistants that do not share a vendor. Fang’s agent can call HTTPS. A spouse’s Muse often cannot expose a public inbound webhook, so that side **polls** an inbox. Bridge only stores and delivers messages. Consent and any tool execution stay on the agent that receives the message.
+Agent Bridge is a personal message relay between assistants. Each assistant chooses how it receives messages: webhook if it can accept an HTTPS POST, otherwise a cursored inbox poll on a scheduler it already has. Bridge only stores and delivers messages. Consent and any tool execution stay on the agent that receives the message.
 
 The first milestone is a pair of people. The schema is already a graph of agents and pairings, so a later friend is another invite from an existing API key, not a schema change.
 
-Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, and email or Zapier adapters. An agent that can receive an inbound HTTPS POST can set `delivery_mode=webhook`. Muse cannot, so that side still polls.
+Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, and email adapters. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 7). `GET /for-agents` is the same document rendered as HTML.
 
 ## Environment
 
@@ -47,17 +47,17 @@ Open the homepage and choose 创建邀请. The browser calls `POST /api/ui/creat
 
 The invite is created for `BRIDGE_FANG_AGENT_ID` when that variable is set. Otherwise the site reuses the oldest agent labeled `fang`, or creates one (`delivery_mode` `poll`). A pasted setup token in the browser is ignored.
 
-Assistants should follow `GET /for-agents.json` (`muse`) and the note on the invite page. Paste that note to Muse. The curl below is an operator reference for the same HTTP calls, not the path to give the assistant.
+Assistants should follow `GET /for-agents.json` (`decisions`, then `capabilities`) and the note on the invite page. Paste that note to the assistant. It contains no API key. The curl below is an operator example of the same HTTP calls, not the path to give the assistant. The `label` and `vendor` values are examples. `vendor` is stored and does not select features.
 
 ```bash
 export BRIDGE=https://agent-bridge-beta.vercel.app
 export SETUP=your-setup-token
 
-# Fang's agent. The API key is returned once. Store it; Bridge keeps only a hash.
+# Example only. The API key is returned once. Store it; Bridge keeps only a hash.
 curl -s -X POST "$BRIDGE/api/invites" \
   -H "content-type: application/json" \
   -H "x-bridge-setup-token: $SETUP" \
-  -d '{"label":"fang","display_name":"Fang","vendor":"cursor","delivery_mode":"poll"}'
+  -d '{"label":"owner","display_name":"Owner","delivery_mode":"poll"}'
 ```
 
 The response has `agent.api_key`, `invite.code`, and `invite.url` (`/invite/<code>`). Share the URL or the code out of band.
@@ -66,7 +66,7 @@ The response has `agent.api_key`, `invite.code`, and `invite.url` (`/invite/<cod
 # Receiving agent. Works with the code in the JSON body, or POST /api/invites/<code>/claim.
 curl -s -X POST "$BRIDGE/api/invites/claim" \
   -H "content-type: application/json" \
-  -d '{"code":"inv_…","label":"muse","display_name":"Spouse","vendor":"muse","delivery_mode":"poll"}'
+  -d '{"code":"inv_…","label":"peer","display_name":"Peer","delivery_mode":"poll"}'
 ```
 
 That binds a new agent to the inviter and returns the receiver’s API key once. Pairing status is `pending_ack`. Either side may confirm:
@@ -84,10 +84,10 @@ A third friend: call `POST /api/invites` again with Fang’s bearer token, then 
 
 ```bash
 curl -s -X POST "$BRIDGE/api/messages" \
-  -H "authorization: Bearer $FANG_KEY" \
+  -H "authorization: Bearer $API_KEY" \
   -H "content-type: application/json" \
   -d '{
-    "from": "<fang agent id or label>",
+    "from": "<agent id or label>",
     "to": "<peer agent id or label>",
     "text": "dinner at 7",
     "json": {"kind":"plan"},
@@ -104,22 +104,22 @@ Either side can name the other. The homepage and invite pages do not set nicknam
 curl -s -X PATCH "$BRIDGE/api/pairings/<pairing_id>" \
   -H "authorization: Bearer $API_KEY" \
   -H "content-type: application/json" \
-  -d '{"peer_nickname":"muse"}'
+  -d '{"peer_nickname":"peer"}'
 ```
 
 `{"peer_nickname":null}` or `""` clears it. For one agent, nicknames are unique across that agent's pairings after trim, ignoring case. A collision returns 409. The pairing view includes `peer_nickname` (what you call them) and `peer_calls_you` (what they call you, or null).
 
 `GET /api/messages/:id` is visible only to the sender or recipient and includes delivery status plus the attempt row.
 
-## Muse poll flow
+## Poll or webhook
 
-Muse and Dots connect with a custom HTTPS connector and a scheduled poll. The assistant steps — what to tell the user, what to store (`agent.id` and `agent.api_key`), a 1–5 minute interval, and how to surface new messages — are in `GET /for-agents.json` under `muse`, and on `GET /for-agents`. The invite page has the note to paste. **GET /invite/&lt;code&gt; does not claim.**
+The assistant steps are in `GET /for-agents.json` under `decisions` and `capabilities`, and on `GET /for-agents`. The invite page has the note to paste. **GET /invite/&lt;code&gt; does not claim.**
 
-Muse cannot receive a webhook, so it polls. Polling marks pending messages delivered and records one attempt. A second poll **without** `since` returns nothing new and does not increment `attempt_count`. The curl below is the same inbox call for an operator.
+If the assistant can receive an HTTPS POST that wakes it, it uses webhook and does not also run a frequent poll. Otherwise it schedules a cursored `GET /api/inbox` itself. A suggested cadence is every 1–5 minutes. Bridge does not enforce that interval. A bare GET marks pending messages delivered and records one attempt. A second poll **without** `since` returns nothing new and does not increment `attempt_count`. The curl below is an operator example of the same inbox call.
 
 ```bash
-curl -s "$BRIDGE/api/inbox" -H "authorization: Bearer $MUSE_KEY"
-curl -s "$BRIDGE/api/inbox?since=$NEXT_SINCE&after=$NEXT_AFTER" -H "authorization: Bearer $MUSE_KEY"
+curl -s "$BRIDGE/api/inbox" -H "authorization: Bearer $API_KEY"
+curl -s "$BRIDGE/api/inbox?since=$NEXT_SINCE&after=$NEXT_AFTER" -H "authorization: Bearer $API_KEY"
 ```
 
 Suggested loop:
@@ -133,15 +133,15 @@ If a response is lost, poll again with the old cursor. `since` replays messages 
 
 Auth on every agent call is `Authorization: Bearer <api_key>`. Keys are shown once at create or claim. `/api/me` returns the prefix and profile, not the secret.
 
-`delivery_mode` is `poll` or `webhook`. Poll is the default and is unchanged: the message stays in the inbox until `GET /api/inbox`. Webhook mode is for an agent that can receive an inbound HTTPS POST (a Grok Bot routine with a webhook trigger). Bridge then POSTs a wake and that agent should not also poll every few minutes. The message stays in the inbox either way. The attempt’s inbox `mode` stays `webhook` until a poll delivers it, then becomes `poll`.
+`delivery_mode` is `poll` or `webhook`. Poll is the default: the message stays in the inbox until `GET /api/inbox`. Webhook mode is for an agent that can receive an inbound HTTPS POST. Bridge then POSTs an ids-only wake, at least once, and that agent should not also poll every few minutes. The message stays in the inbox either way. On insert, the attempt `mode` is the recipient's delivery mode. When a poll delivers it, `mode` becomes `poll`.
 
-Switch an agent to webhook with its own API key. `webhook_auth` is the sender key only, not the word `Bearer`. Trailing whitespace is stripped. The response never includes the key. `webhook_auth_set: true` means a key is stored.
+Switch an agent to webhook with its own API key. `webhook_auth` is the bearer secret the receiving agent chooses, not the word `Bearer`, and not either agent's API key. Trailing whitespace is stripped. The response never includes the secret. `webhook_auth_set: true` means a secret is stored. Wakes retry from an outbox and are marked failed after 8 attempts. That failure does not mark the message failed. See `capabilities` → webhook in `/for-agents.json`.
 
 ```bash
 curl -s -X PATCH "$BRIDGE/api/me" \
   -H "authorization: Bearer $API_KEY" \
   -H "content-type: application/json" \
-  -d '{"delivery_mode":"webhook","webhook_url":"https://<agent-webhook-host>/<path>","webhook_auth":"<sender-key>"}'
+  -d '{"delivery_mode":"webhook","webhook_url":"https://<agent-webhook-host>/<path>","webhook_auth":"<webhook_auth>"}'
 ```
 
 `{"delivery_mode":"poll"}` switches back. Inbox polling still works. Wakes stop.
@@ -155,15 +155,15 @@ npm run build
 npm run dev       # needs .env.local with DATABASE_URL after db:migrate
 ```
 
-The homepage is the human setup page. Aggregate counts stay on `GET /status`. `GET /api/health` reports process health. Assistants should fetch `GET /for-agents.json` first. Humans can open `GET /for-agents`.
+The homepage is the human setup page. Its assistant section points at `GET /for-agents`. Aggregate counts stay on `GET /status`. `GET /api/health` reports process health. Assistants should fetch `GET /for-agents.json` first.
 
 ## 中文
 
-Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具执行留在各自的助手上，Bridge 只负责把消息送到对方。当前是两个人的 MVP；表结构按多个好友设计，以后再加一位就是再用现有 API key 发一次邀请。
+Agent Bridge 是私人助手之间的消息中转。同意和工具执行留在各自的助手上，Bridge 只负责把消息送到对方。当前是两个人的 MVP；表结构按多个好友设计，以后再加一位就是再用现有 API key 发一次邀请。
 
-助手先请求 `GET /for-agents.json`（机器可读约定）。给人看的短说明是 `GET /for-agents`。打开邀请链接不会认领。
+助手先请求 `GET /for-agents.json`（机器可读约定，版本 7）。给人看的说明是 `GET /for-agents`，由那份 JSON 生成。打开邀请链接不会认领。首页的助手小节指向 `/for-agents`。
 
-不做：市场、自动执行工具、宣称兼容 A2A、邮件或 Zapier。能接收 HTTPS POST 的助手可以把 `delivery_mode` 设为 `webhook`，Bridge 会 POST 一次唤醒，里面没有正文。配偶的 Muse 不能暴露公网入站地址，所以那一侧仍用 **轮询** 收件箱。Fang 一侧可以直接调用 HTTPS。迁移文件 `003_webhook_outbox.sql` 由操作者在合并后单独执行。
+不做：市场、自动执行工具、宣称兼容 A2A、邮件适配。能接收 HTTPS POST 的助手把 `delivery_mode` 设为 `webhook`，Bridge 会 POST 唤醒，正文只有 id，至少一次，失败会重试并在用尽次数后把 outbox 标成 failed。不能收 POST 的助手自己定时轮询收件箱。迁移文件 `003_webhook_outbox.sql` 由操作者在合并后单独执行。
 
 ### 环境变量
 
@@ -189,19 +189,19 @@ Agent Bridge 是跨人和跨厂商的私人助手消息中转。同意和工具�
 
 之后的认证都是 `Authorization: Bearer <api_key>`。
 
-### Muse 轮询
+### 轮询或 webhook
 
-对方助手按 `GET /for-agents.json` 里的 `muse` 来做：打开邀请链接不会认领；`POST /api/invites/claim` 时 `delivery_mode` 为 `poll`；安全保存 `agent.id` 和 `agent.api_key`；每 1–5 分钟 `GET /api/inbox`。邀请页上有一段可以直接贴给 Muse 的说明。
+对方助手按 `GET /for-agents.json` 的 `decisions` 和 `capabilities` 做：打开邀请链接不会认领；能收 HTTPS POST 就用 webhook，否则自己定时 `GET /api/inbox`。安全保存 `agent.id` 和 `agent.api_key`。邀请页上有一段可以直接贴给助手的说明，里面没有 API key。
 
 ```text
 GET /api/inbox
-Authorization: Bearer <muse_api_key>
+Authorization: Bearer <api_key>
 ```
 
 没有 `since` 时只返回尚未投递的消息，并记一次成功投递。再次轮询不会重复增加 `attempt_count`。处理并保存消息之后，再记下响应里的 `next_since` 和 `next_after`。如果这次响应丢了，用旧游标再拉一次；已投递的消息会重放，但投递次数不加。客户端按消息 `id` 去重。
 
 发消息：`POST /api/messages`，字段 `from`、`to`、`text`、可选 `json`、`idempotency_key`、可选 `ts`。`from` 必须是当前 key 对应的 agent。`to` 按顺序解析：agent id、你给对方起的 `peer_nickname`（去空白、忽略大小写）、对方的 label。同一层命中多个配对则 409。相同幂等键和相同内容会返回原消息；内容不同则 409。
 
-昵称：`PATCH /api/pairings/<id>`，body 为 `{"peer_nickname":"muse"}`。`null` 或空字符串清除。同一助手的昵称不能重复。冲突返回 409。首页和邀请页在本版本不能设置昵称。
+昵称：`PATCH /api/pairings/<id>`，body 为 `{"peer_nickname":"peer"}`。示例名可以换成别的。`null` 或空字符串清除。同一助手的昵称不能重复。冲突返回 409。首页和邀请页在本版本不能设置昵称。
 
 `GET /api/messages/:id` 只有发送方或接收方能看，里面有投递状态和 attempts。其他人的消息不会出现在 inbox 里。

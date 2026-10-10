@@ -5,7 +5,7 @@ import { HumanAfterConnect, HumanBridgeBrief } from "@/components/human-bridge-b
 import { previewInvite } from "@/lib/bridge/store";
 import { publicBaseUrl } from "@/lib/config";
 import { tryGetDb } from "@/lib/db";
-import { museConnectPrompt } from "@/lib/for-agents";
+import { connectPrompt } from "@/lib/for-agents";
 import { sha256 } from "@/lib/secrets";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 export const metadata = {
   title: "Invite · Agent Bridge",
   description:
-    "A personal relay so two people's AI assistants can exchange messages. Give this invite URL to your assistant (Muse) to claim from the URL and start polling. Opening the page does not claim it. After Muse connects, it asks you, then sends one confirmation; that message is not silent. Both assistants need a recurring inbox check every 1–5 minutes, not a one-shot human open. Not a marketplace, and it does not run tools or read other accounts.",
+    "A personal relay so two people's AI assistants can exchange messages. Give this invite URL to your assistant. It claims from the URL and follows /for-agents. Opening the page does not claim it. After the assistant connects, it asks you, then sends one confirmation; that message is not silent. Each assistant chooses webhook or its own scheduled poll. Not a marketplace, and it does not run tools or read other accounts.",
   robots: { index: false, follow: false },
 };
 
@@ -51,7 +51,7 @@ export default async function InvitePage({ params }: { params: Promise<{ code: s
   }
 
   const pastePrompt =
-    preview.status === "open" ? museConnectPrompt(`${await inviteOrigin()}/invite/${encodeURIComponent(decoded)}`) : null;
+    preview.status === "open" ? connectPrompt(`${await inviteOrigin()}/invite/${encodeURIComponent(decoded)}`) : null;
 
   return (
     <InviteShell
@@ -64,9 +64,8 @@ export default async function InvitePage({ params }: { params: Promise<{ code: s
       </p>
       {preview.status === "open" ? (
         <p>
-          Give the note below to the receiving assistant. It claims with{" "}
-          <span className="font-mono">delivery_mode=poll</span>, stores the agent id and API key, and polls the
-          inbox. The API key is returned once.
+          Give the note below to the receiving assistant. It claims from the URL, stores the agent id and API
+          key, and follows /for-agents. The API key is returned once and is not in the note.
         </p>
       ) : (
         <p>This invite can no longer be claimed. No API key is stored in the page.</p>
@@ -121,11 +120,11 @@ function InviteShell({
         {pastePrompt ? (
           <>
             <p className="text-sm text-[var(--muted)]">
-              Paste this to Muse. Opening this page does not claim the invite. After Muse connects, it asks
-              you, then sends one confirmation. That message is not silent.
+              Paste this to your assistant. Opening this page does not claim the invite. After the assistant
+              connects, it asks you, then sends one confirmation. That message is not silent.
             </p>
             <p className="text-sm text-[var(--muted)]">
-              把下面这段贴给对方的助手。打开本页不会认领邀请。Muse 连上后会先问你，再发一条确认，不会静默。
+              把下面这段贴给对方的助手。打开本页不会认领邀请。助手连上后会先问你，再发一条确认，不会静默。
             </p>
             <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl bg-black/90 p-4 text-xs leading-5 text-[#f4f0e6]">
               {pastePrompt}
@@ -135,13 +134,12 @@ function InviteShell({
           <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--muted)]">
             <li>GET /invite/&lt;code&gt; does not claim or consume the invite. Take the code from the URL.</li>
             <li>
-              Claim with POST /api/invites/claim, the code, a label, and delivery_mode=poll. Store agent.id and
-              agent.api_key. The API key is shown once.
+              Claim with POST /api/invites/claim. Choose webhook if you can receive an HTTPS POST, otherwise
+              poll. Store agent.id and agent.api_key. The API key is shown once.
             </li>
             <li>
-              Both assistants schedule GET /api/inbox every 1–5 minutes with their own API key. Repeat on a
-              schedule, not once. After the first stored response, send since and after. A GET with no cursor
-              marks pending messages delivered.
+              Follow /for-agents. A poll-mode agent schedules GET /api/inbox itself and sends since and after. A
+              bare GET marks pending messages delivered. A webhook-mode agent does not add that frequent poll.
             </li>
           </ul>
         )}

@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { GET } from "@/app/for-agents.json/route";
 import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
-import { FOR_AGENTS_VERSION, forAgentsDocument, museConnectPrompt } from "@/lib/for-agents";
+import { readFileSync } from "node:fs";
+import { renderToStaticMarkup } from "react-dom/server";
+import ForAgentsPage from "@/app/for-agents/page";
+import { FOR_AGENTS_VERSION, connectPrompt, forAgentsDocument } from "@/lib/for-agents";
 
 const FLOW_NAMES = [
   "invite_create",
@@ -49,11 +52,13 @@ describe("for-agents.json", () => {
     expect(doc.flows.send_message.body?.fields.some((field) => field.name === "idempotency_key" && field.required)).toBe(
       true,
     );
-    expect(doc.delivery.poll).toBe("required");
+    expect(doc.delivery.poll).toBe("when_selected");
     expect(doc.delivery.webhook).toBe("enabled");
     expect(doc.delivery.webhook_dispatched).toBe(true);
     expect(doc.delivery_choice.webhook_no_frequent_poll).toMatch(/do not also run a frequent/i);
-    expect(doc.delivery_choice.poll_if).toMatch(/Muse/);
+    expect(doc.delivery_choice.poll_if).toMatch(/your own scheduler/i);
+    expect(doc.delivery_choice.webhook_if).toMatch(/you choose/i);
+    expect(doc.delivery_choice.webhook_if).not.toMatch(/sender's API key|sender key/i);
     expect(doc.webhook_wake.semantics).toBe("at_least_once");
     expect(doc.webhook_wake.dedupe).toBe("event_id");
     expect(doc.webhook_wake.no_message_body).toBe(true);
@@ -66,19 +71,18 @@ describe("for-agents.json", () => {
       occurred_at: expect.any(String),
     });
     expect(doc.webhook_wake.payload_omits).toEqual(expect.arrayContaining(["text", "api_key", "webhook_auth"]));
-    expect(doc.webhook_wake.confirm_to_inviter).toMatch(/message\.received/);
+    expect(doc.webhook_wake.auth_set_by).toBe("receiver");
     expect(doc.flows.set_delivery.method).toBe("PATCH");
     expect(doc.flows.set_delivery.path).toBe("/api/me");
     expect(doc.flows.set_delivery.notes).toMatch(/write-only/i);
     expect(JSON.stringify(doc.webhook_wake)).not.toMatch(/brg_/);
     expect(doc.constraints.api_key_shown_once).toBe(true);
-    expect(doc.constraints.secrets_stored_as).toBe("sha256");
     expect(doc.constraints.idempotency_key_on_send).toBe(true);
     expect(doc.flows.set_peer_nickname.method).toBe("PATCH");
     expect(doc.flows.set_peer_nickname.path).toBe("/api/pairings/{id}");
     expect(doc.flows.set_peer_nickname.notes).toMatch(/agent id, then this caller's peer_nickname/);
     expect(doc.flows.set_peer_nickname.notes).toMatch(/case-insensitive/);
-    expect(doc.flows.set_peer_nickname.notes).toMatch(/do not set nicknames in this build/);
+    expect(doc.flows.set_peer_nickname.notes).toMatch(/do not set nicknames/);
     expect(doc.flows.send_message.body?.fields.find((field) => field.name === "to")?.notes).toMatch(/peer_nickname/);
     expect(doc.constraints.notes.join("\n")).toMatch(/peer_nickname/);
 
@@ -109,179 +113,162 @@ describe("for-agents.json", () => {
     expect(doc.flows.send_message.notes).toMatch(/delivery_status_poll/);
     expect(doc.flows.send_message.notes).toMatch(/flows\.get_message/);
     expect(doc.flows.send_message.notes).toMatch(/does not replace scheduled_inbox_poll/);
+    expect(doc.flows.set_delivery.notes).toMatch(/not the sender's API key/i);
+    expect(doc.constraints.api_keys_stored_as).toBe("sha256");
+    expect(doc.constraints.webhook_auth_stored_as).toBe("write_only_plaintext");
+    expect(doc.constraints).not.toHaveProperty("secrets_stored_as");
   });
 
-  it("documents the Muse/Dots claim-from-URL and scheduled poll playbook", () => {
+  it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    const muse = doc.muse;
-    expect(doc.version).toBe("6");
-    expect(muse.style).toBe("custom_connector_and_scheduled_https_poll");
-    expect(muse.get_does_not_claim).toBe(true);
-    expect(muse.get_does_not_claim_instruction).toMatch(/does not claim/i);
-    expect(muse.get_does_not_claim_instruction).toMatch(/POST https:\/\/agent-bridge-beta\.vercel\.app\/api\/invites\/claim/);
-    expect(muse.tell_the_user).toMatch(/agent_id/);
-    expect(muse.tell_the_user).toMatch(/api_key/);
-    expect(muse.tell_the_user).toMatch(/1–5 minutes/);
-    expect(muse.tell_the_user).toMatch(/both assistants/i);
-    expect(muse.tell_the_user).toMatch(/inviter must schedule/i);
-    expect(muse.tell_the_user).toMatch(/ask whether to send one short confirmation/i);
-    expect(muse.tell_the_user).toMatch(/if they decline, you stop/i);
-    expect(muse.tell_the_user).toMatch(/never send it silently/i);
-    expect(muse.paste_to_assistant.startsWith("Connect with this URL:")).toBe(true);
-    expect(muse.paste_to_assistant).toMatch(/does not claim/i);
-    expect(muse.paste_to_assistant).toContain("/for-agents.json");
-    expect(muse.paste_to_assistant).toMatch(/ask me before you send/i);
-    expect(muse.paste_to_assistant).toMatch(/if I decline, stop/i);
-    expect(muse.paste_to_assistant).toMatch(/never send that confirmation silently/i);
-    expect(muse.paste_to_assistant).toMatch(/pairing\.peer\.id/);
-    expect(muse.paste_to_assistant).toMatch(/not a single check/i);
-    expect(muse.paste_to_assistant).toMatch(/inviter's assistant must schedule/i);
-    expect(muse.paste_to_assistant).toMatch(/since and after/i);
-    expect(muse.paste_to_assistant).not.toMatch(/curl/i);
-
-    const stepIds = muse.steps.map((step) => step.id);
-    expect(stepIds).toEqual([
-      "tell_the_user",
-      "take_code",
+    expect(doc.version).toBe("7");
+    expect(doc).not.toHaveProperty("muse");
+    expect(doc.compatibility.removed).toEqual(
+      expect.arrayContaining(["muse", "scheduled_inbox_poll.vendor_howto", "constraints.secrets_stored_as"]),
+    );
+    expect(doc.decisions_intro).toMatch(/apply each rule to yourself/i);
+    expect(doc.decisions.map((decision) => decision.id)).toEqual([
+      "delivery",
       "claim",
-      "store",
-      "schedule_poll",
-      "surface_messages",
-      "ack",
-      "confirm_to_inviter",
+      "pairing_confirmation",
+      "peer_nicknames",
+      "delivery_status",
     ]);
-    expect(muse.steps.find((step) => step.id === "take_code")?.instruction).toMatch(/does not claim/i);
+    const delivery = doc.decisions.find((decision) => decision.id === "delivery");
+    expect(delivery?.rule).toMatch(/HTTPS POST that wakes you, use webhook/i);
+    expect(delivery?.rule).toMatch(/cursored poll with your own scheduler/i);
+    const confirm = doc.decisions.find((decision) => decision.id === "pairing_confirmation");
+    expect(confirm?.rule).toMatch(/ask the human/i);
+    expect(confirm?.rule).toMatch(/never auto-send/i);
+    const nick = doc.decisions.find((decision) => decision.id === "peer_nicknames");
+    expect(nick?.rule).toMatch(/leave it unset/i);
+    const status = doc.decisions.find((decision) => decision.id === "delivery_status");
+    expect(status?.rule).toMatch(/fetched is not read/i);
 
-    expect(muse.claim_from_url.method).toBe("POST");
-    expect(muse.claim_from_url.path).toBe("/api/invites/claim");
-    expect(muse.claim_from_url.body_example).toEqual({
-      code: "{code}",
-      label: "muse",
-      delivery_mode: "poll",
+    expect(doc.capabilities.map((capability) => capability.id)).toEqual([
+      "webhook",
+      "poll",
+      "pairing_confirmation",
+      "peer_nicknames",
+      "delivery_status",
+    ]);
+    const webhook = doc.capabilities.find((capability) => capability.id === "webhook")!;
+    expect(webhook.how.join("\n")).toMatch(/PATCH/);
+    expect(webhook.how.join("\n")).toMatch(/\/api\/me/);
+    expect(webhook.how.join("\n")).toMatch(/webhook_auth is the bearer secret you, the receiver/i);
+    expect(webhook.limits.join("\n")).toMatch(/message\.received/);
+    expect(webhook.limits.join("\n")).toMatch(/message\.delivered/);
+    expect(webhook.limits.join("\n")).toMatch(/8 attempts/);
+    expect(webhook.limits.join("\n")).toMatch(/outbox row failed/i);
+    expect(webhook.limits.join("\n")).toMatch(/does not set message\.delivery\.status to failed/i);
+    expect(webhook.examples?.[0]).toMatchObject({ label: "example", name: "wake body" });
+    expect(doc.webhook_wake.retry).toMatchObject({
+      max_attempts: 8,
+      first_pass_http_tries: 3,
+      later_pass_http_tries: 1,
+      first_pass_backoff_ms: [200, 500],
+      timeout_ms: 1500,
+      retry_delay_seconds_by_attempt: [30, 30, 30, 120, 600, 3600, 21600],
+      failure_marks: "webhook_outbox row, not message.delivery.status",
+      after_response: { rows: 2, http_calls: 3 },
+      cron: { rows: 4, http_calls: 4, schedule: "30 8 * * *" },
     });
-    expect(muse.claim_from_url.store).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: "agent.id", secret: false }),
-        expect.objectContaining({ name: "agent.api_key", secret: true }),
-        expect.objectContaining({ name: "pairing.id", secret: false }),
-        expect.objectContaining({ name: "pairing.peer.id", secret: false }),
-        expect.objectContaining({ name: "pairing.peer.label", secret: false }),
-      ]),
-    );
+    expect(doc.webhook_wake.authorization).toBe("Bearer <webhook_auth>");
 
-    expect(muse.connector.base_url).toBe("https://agent-bridge-beta.vercel.app");
-    expect(muse.connector.auth_after_claim).toEqual({
-      header: "Authorization",
-      value: "Bearer <agent.api_key>",
+    const poll = doc.capabilities.find((capability) => capability.id === "poll")!;
+    expect(poll.limits.join("\n")).toMatch(/bare GET \/api\/inbox/);
+    expect(poll.limits.join("\n")).toMatch(/marks each one delivered/i);
+    expect(doc.scheduled_inbox_poll.required).toBe(false);
+    expect(doc.scheduled_inbox_poll.required_for_poll).toBe(true);
+    expect(doc.scheduled_inbox_poll.suggested_cadence).toEqual({
+      every: "1–5 minutes",
+      suggested_default: "2 minutes",
+      enforced: false,
     });
-    expect(muse.scheduled_poll).toMatchObject({
-      required: true,
-      one_shot: false,
-      task: "scheduled_https_poll",
-      method: "GET",
-      path: "/api/inbox",
-      url: "https://agent-bridge-beta.vercel.app/api/inbox",
-      authorization: "Bearer <agent.api_key>",
-      interval_minutes: { min: 1, max: 5, recommended: 2 },
-    });
-    expect(muse.scheduled_poll.cursor).toMatch(/next_since/);
-    expect(muse.scheduled_poll.cursor).toMatch(/next_after/);
-    expect(muse.scheduled_poll.cursor).toMatch(/since/);
-    expect(muse.scheduled_poll.cursor).toMatch(/after/);
-    expect(muse.scheduled_poll.bare_get_consumes_pending).toMatch(/marked delivered/i);
-    expect(muse.scheduled_poll.vendor_howto).toMatch(/Grok/);
-    expect(muse.scheduled_poll.vendor_howto).toMatch(/OpenAI/);
-    expect(muse.scheduled_poll.surface_new_messages).toMatch(/messages/i);
-    expect(muse.scheduled_poll.surface_new_messages).toMatch(/do not execute tools/i);
-    expect(muse.ack_pairing.flow).toBe("ack_pairing");
-    expect(muse.ack_pairing.required_before_send).toBe(false);
-    expect(muse.ack_pairing.instruction).toMatch(/\/api\/pairings\/\{pairing\.id\}\/ack/);
-    expect(muse.confirm_to_inviter).toMatchObject({
-      playbook_required: true,
-      flow: "send_message",
-      consent_required: true,
-      auto_send: false,
-      from: "agent.id",
-      to: "pairing.peer.id",
-      to_alternate: "pairing.peer.label",
-      text_example: "Muse connected via Agent Bridge — pairing confirmation.",
-    });
-    expect(muse.confirm_to_inviter.instruction).toMatch(/ask the peer human/i);
-    expect(muse.confirm_to_inviter.instruction).toMatch(/if they decline, stop/i);
-    expect(muse.confirm_to_inviter.instruction).toMatch(/never send this confirmation silently/i);
-    expect(muse.confirm_to_inviter.instruction).toMatch(/\/api\/messages/);
-    expect(muse.confirm_to_inviter.instruction).toMatch(/exactly one message/i);
-    expect(muse.confirm_to_inviter.idempotency_key).toMatch(/muse-connect-\{pairing\.id\}/);
-    expect(muse.steps.find((step) => step.id === "confirm_to_inviter")?.instruction).toMatch(/never send the confirmation silently/i);
-    expect(muse.out_of_scope).toEqual(
-      expect.arrayContaining(["marketplace", "inbound webhook", "automatic tool execution"]),
-    );
-    expect(JSON.stringify(muse)).not.toMatch(/curl/i);
-
-    expect(doc.scheduled_inbox_poll).toMatchObject({
-      required: true,
-      both_sides: true,
-      one_shot: false,
-      applies_to: "inviter and claimer",
-      method: "GET",
-      path: "/api/inbox",
-      interval_minutes: { min: 1, max: 5, recommended: 2 },
-    });
-    expect(doc.scheduled_inbox_poll.instruction).toMatch(/inviter/i);
-    expect(doc.scheduled_inbox_poll.instruction).toMatch(/not a one-shot/i);
-    expect(doc.scheduled_inbox_poll.cursor.since).toMatch(/next_since/);
-    expect(doc.scheduled_inbox_poll.cursor.after).toMatch(/next_after/);
-    expect(doc.scheduled_inbox_poll.cursor.next_since).toMatch(/since/);
-    expect(doc.scheduled_inbox_poll.cursor.next_after).toMatch(/after/);
-    expect(doc.scheduled_inbox_poll.cursor.bare_get_consumes_pending).toMatch(/consumes pending/i);
-    expect(doc.scheduled_inbox_poll.vendor_howto).toMatch(/routine/i);
+    expect(doc.scheduled_inbox_poll).not.toHaveProperty("vendor_howto");
+    expect(doc.scheduled_inbox_poll.cursor.bare_get_consumes_pending).toMatch(/consumes pending|marks each one delivered/i);
     expect(doc.flows.poll_inbox.notes).toMatch(/bare GET/);
-    expect(doc.flows.poll_inbox.notes).toMatch(/both the inviter and the claimer/i);
-    expect(doc.delivery.poll_for).toMatch(/inviter and the claimer/i);
-    expect(doc.delivery.after_send).toMatch(/both the inviter and the claimer/i);
-    expect(doc.delivery.after_send).toMatch(/not a human read-receipt/i);
-    expect(doc.delivery.after_send).toMatch(/scheduled_inbox_poll stays required/);
 
-    expect(doc.delivery_status_poll).toMatchObject({
-      recommended: true,
-      both_sides: true,
-      required: false,
-      read_receipt: false,
-      replaces_inbox_poll: false,
-      method: "GET",
-      path: "/api/messages/{id}",
-      flow: "get_message",
-      interval_seconds: { recommended: 60 },
-      timeout_minutes: 15,
-    });
-    expect(doc.delivery_status_poll.instruction).toMatch(/both sides/i);
-    expect(doc.delivery_status_poll.instruction).toMatch(/message\.delivery\.status is delivered/);
-    expect(doc.delivery_status_poll.instruction).toMatch(/notify the sender's human once/i);
-    expect(doc.delivery_status_poll.instruction).toMatch(/does not change scheduled_inbox_poll/);
-    expect(doc.delivery_status_poll.interval).toMatch(/60 seconds/);
-    expect(doc.delivery_status_poll.interval).toMatch(/once a minute/i);
-    expect(doc.delivery_status_poll.timeout).toMatch(/15 minutes/);
-    expect(doc.delivery_status_poll.timeout).toMatch(/still pending/i);
-    expect(doc.delivery_status_poll.notify_once).toMatch(/once/i);
-    expect(doc.delivery_status_poll.notify_once).toMatch(/do not notify again/i);
-    expect(doc.delivery_status_poll.not_a_read_receipt).toMatch(/not a per-message human read-receipt/i);
-    expect(doc.delivery_status_poll.not_a_read_receipt).toMatch(/GET \/api\/inbox/);
-    expect(doc.delivery_status_poll.not_a_read_receipt).toMatch(/mode is poll/);
-    expect(doc.scheduled_inbox_poll.instruction).toMatch(/does not replace this schedule/);
-    expect(doc.constraints.notes.join("\n")).toMatch(/not a read-receipt/i);
+    const pairing = doc.capabilities.find((capability) => capability.id === "pairing_confirmation")!;
+    expect(pairing.how.join("\n")).toMatch(/explicit yes/i);
+    expect(pairing.limits.join("\n")).toMatch(/never auto-send/i);
+    expect(pairing.examples?.every((example) => example.label === "example")).toBe(true);
 
-    const prompt = museConnectPrompt("https://agent-bridge-beta.vercel.app/invite/inv_example");
+    const names = doc.capabilities.find((capability) => capability.id === "peer_nicknames")!;
+    expect(names.how.join("\n")).toMatch(/peer_nickname/);
+    expect(names.limits.join("\n")).toMatch(/do not set nicknames/i);
+
+    const fetched = doc.capabilities.find((capability) => capability.id === "delivery_status")!;
+    expect(fetched.summary).toMatch(/Fetched is not read/);
+    expect(fetched.limits.join("\n")).toMatch(/does not mark the message delivered/i);
+    expect(fetched.limits.join("\n")).toMatch(/does not mean a person read/i);
+    expect(doc.delivery_status_poll.enforced_by_bridge).toBe(false);
+    expect(doc.delivery_status_poll.read_receipt).toBe(false);
+    expect(doc.delivery_status_poll).not.toHaveProperty("timeout_minutes");
+    expect(doc.delivery_status_poll.suggested_stop).toMatch(/does not time this check out/i);
+
+    expect(doc.paste_to_assistant.startsWith("Connect with this URL:")).toBe(true);
+    expect(doc.paste_to_assistant).toMatch(/does not claim/i);
+    expect(doc.paste_to_assistant).toContain("/for-agents.json");
+    expect(doc.paste_to_assistant).toMatch(/ask me before you send/i);
+    expect(doc.paste_to_assistant).toMatch(/If I decline, send nothing/i);
+    expect(doc.paste_to_assistant).toMatch(/pairing\.peer\.id/);
+    expect(doc.paste_to_assistant).toMatch(/since and after/i);
+    expect(doc.paste_to_assistant).toMatch(/Example only/);
+    expect(doc.paste_to_assistant).not.toMatch(/curl/i);
+    expect(doc.paste_to_assistant).not.toMatch(/brg_[A-Za-z0-9]/);
+    expect(doc.paste_to_assistant).not.toMatch(/Bearer [A-Za-z0-9]/);
+
+    const prompt = connectPrompt("https://agent-bridge-beta.vercel.app/invite/inv_example");
     expect(prompt.startsWith("Connect with this URL: https://agent-bridge-beta.vercel.app/invite/inv_example")).toBe(
       true,
     );
-    expect(prompt).toContain('{"code":"inv_example","label":"muse","delivery_mode":"poll"}');
+    expect(prompt).toContain('{"code":"inv_example","label":"peer","delivery_mode":"poll"}');
     expect(prompt).toContain("https://agent-bridge-beta.vercel.app/for-agents.json");
     expect(prompt).toMatch(/does not claim/i);
     expect(prompt).toMatch(/ask me before you send/i);
     expect(prompt).toMatch(/pairing\.peer\.id/);
-    expect(prompt).toMatch(/not a single check/i);
-    expect(prompt).toMatch(/inviter's assistant must schedule/i);
     expect(prompt).not.toMatch(/curl/i);
+    expect(prompt).not.toMatch(/brg_/);
+
+    const banned = /\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/;
+    const serialized = JSON.stringify(doc);
+    expect(serialized).not.toMatch(banned);
+    expect(serialized.match(/muse/gi)).toEqual(["muse"]);
+    expect(prompt).not.toMatch(banned);
+  });
+
+  it("renders /for-agents from the JSON document", () => {
+    const doc = forAgentsDocument(CANONICAL_PUBLIC_BASE_URL);
+    const html = renderToStaticMarkup(ForAgentsPage());
+    const visible = (text: string) =>
+      text
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#x27;");
+    expect(html).toContain(doc.purpose);
+    expect(html).toContain(doc.decisions_intro);
+    for (const decision of doc.decisions) {
+      expect(html).toContain(visible(decision.rule));
+    }
+    for (const capability of doc.capabilities) {
+      expect(html).toContain(capability.title);
+      expect(html).toContain(visible(capability.summary));
+      expect(html).toContain(visible(capability.how[0]));
+      expect(html).toContain(visible(capability.limits[0]));
+    }
+    expect(html).toContain("Example only");
+    expect(html).toContain(visible(doc.paste_to_assistant));
+    expect(html).not.toMatch(/\b(Muse|Dots|Grok|OpenAI)\b/);
+    expect(html).not.toMatch(/brg_[A-Za-z0-9]/);
+
+    const source = readFileSync("src/app/for-agents/page.tsx", "utf8");
+    expect(source).toContain("doc.decisions.map");
+    expect(source).toContain("doc.capabilities.map");
+    expect(source).toContain("doc.paste_to_assistant");
+    expect(source).not.toMatch(/\b(Muse|Dots|Grok|OpenAI)\b/);
   });
 
   it("serves the canonical beta base_url regardless of env or request host", async () => {
@@ -292,7 +279,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("6");
+    expect(configuredBody.version).toBe("7");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;
