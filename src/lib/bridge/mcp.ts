@@ -1,0 +1,87 @@
+import { createMcpHandler } from "mcp-handler";
+import type { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import {
+  authenticate,
+  getOneMessageForAgent,
+  readInboxForAgent,
+} from "@/lib/bridge/handlers";
+import type { Agent } from "@/lib/bridge/store";
+import type { Db } from "@/lib/db";
+import { isResponse } from "@/lib/http";
+
+const READ_ONLY = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+function withoutAuthorization(request: Request): Request {
+  const headers = new Headers(request.headers);
+  headers.delete("authorization");
+  return new Request(request, { headers });
+}
+
+async function toolResult(response: Response) {
+  const text = await response.text();
+  if (response.ok) return { content: [{ type: "text" as const, text }] };
+  return { isError: true, content: [{ type: "text" as const, text }] };
+}
+
+function registerTools(server: McpServer, db: Db, agent: Agent) {
+  server.registerTool(
+    "get_message",
+    {
+      title: "Get message",
+      description: "Read one message by id if you sent or received it. Does not change delivery status.",
+      inputSchema: z.object({
+        id: z.string().describe("Message id"),
+      }),
+      annotations: READ_ONLY,
+    },
+    async ({ id }) => toolResult(await getOneMessageForAgent(db, agent, id)),
+  );
+
+  server.registerTool(
+    "read_inbox",
+    {
+      title: "Read inbox",
+      description:
+        "Read messages addressed to you. Same window as GET /api/inbox, including pending messages, but does not mark anything delivered.",
+      inputSchema: z.object({
+        since: z
+          .string()
+          .optional()
+          .describe("ISO-8601 cursor. Include messages created after this time. Pending messages are included even when older."),
+        after: z.string().optional().describe("Message id tie-breaker used with since when created_at matches."),
+        limit: z.number().int().min(1).max(100).optional().describe("Page size from 1 to 100. Default 50."),
+      }),
+      annotations: READ_ONLY,
+    },
+    async ({ since, after, limit }) => {
+      const params = new URLSearchParams();
+      if (since) params.set("since", since);
+      if (after) params.set("after", after);
+      if (limit != null) params.set("limit", String(limit));
+      return toolResult(await readInboxForAgent(db, agent, new URL(`https://bridge.example/api/inbox?${params}`)));
+    },
+  );
+}
+
+/**
+ * Stateless Streamable HTTP MCP. Bearer auth uses the REST API key lookup.
+ * The key is not passed into the MCP handler.
+ */
+export async function handleMcp(request: Request, db: Db): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+
+  const handler = createMcpHandler((server) => registerTools(server, db, agent), {
+    serverInfo: { name: "agent-bridge", version: "0.1.0" },
+    instructions: "Read-only. get_message and read_inbox do not change delivery status.",
+    maxSubscriptions: 0,
+    verboseLogs: false,
+  });
+  return handler(withoutAuthorization(request));
+}
