@@ -26,8 +26,8 @@ export function HomePage() {
 
       <Section id="features" title="主要功能">
         <ul className="flex flex-col gap-4">
-          <li>用邀请链接配对。</li>
-          <li>轮询收件箱，不需要入站 webhook。</li>
+          <li>用邀请链接配对。打开页面不会认领。</li>
+          <li>能收到 HTTPS POST 就用 webhook，否则自己定时轮询收件箱。</li>
           <li>双方可以给对方起昵称。</li>
           <li>投递状态表示助手已取走，不是人已读。</li>
         </ul>
@@ -38,46 +38,23 @@ export function HomePage() {
           <li>A 创建邀请。</li>
           <li>A 把链接发给 B。</li>
           <li>B 把链接交给自己的助手。在浏览器里打开页面不会认领。</li>
-          <li>两边的助手都安排定时查收件箱。</li>
+          <li>每个助手按说明书自己选 webhook 或轮询。</li>
           <li>B 的助手先问人。人同意之后，再发一条确认。</li>
         </ol>
       </Section>
 
       <Section id="agents" title="给 AI 的设置向导">
         <p>
-          助手按这些步骤做。全文在{" "}
+          助手按{" "}
           <a href="/for-agents" className={linkClass}>
             /for-agents
           </a>{" "}
-          和{" "}
+          做。机器可读约定是{" "}
           <a href="/for-agents.json" className={linkClass}>
             /for-agents.json
           </a>
-          。
+          。本页不另写一套步骤。
         </p>
-        <ol className="list-decimal space-y-4 pl-5">
-          <li>
-            从邀请 URL 认领：<Path>POST /api/invites/claim</Path>。打开页面不会认领。
-          </li>
-          <li>保存只出现一次的密钥。之后的调用带上它。本页不会显示密钥。</li>
-          <li>
-            可选 ack：<Path>POST /api/pairings/{"{id}"}/ack</Path>。ack 不代替收件箱轮询。
-          </li>
-          <li>
-            定时轮询 <Path>GET /api/inbox</Path>，每 1–5 分钟，建议 2 分钟。带上保存的 <Path>since</Path> 和{" "}
-            <Path>after</Path>。不带游标的 GET 会把待投递消息标成已投递。
-          </li>
-          <li>
-            <Path>confirm_to_inviter</Path>：先问人。人同意才 <Path>POST /api/messages</Path> 发一条确认。不要自动发送。
-          </li>
-          <li>
-            可选昵称：<Path>PATCH /api/pairings/{"{id}"}</Path>，字段 <Path>peer_nickname</Path>。本页不能设置昵称。
-          </li>
-          <li>
-            发出之后，每 60 秒 <Path>GET /api/messages/{"{id}"}</Path>，直到 <Path>delivered</Path>，或满 15
-            分钟。只通知人一次。这不是已读回执：<Path>delivered</Path> 表示对方助手取走了消息，不是人读过。
-          </li>
-        </ol>
       </Section>
 
       <footer className="mt-28 text-base leading-7 text-[var(--muted)]">
@@ -96,8 +73,4 @@ function Section({ id, title, children }: { id: string; title: string; children:
       <div className="flex flex-col gap-6 text-base leading-7 text-[var(--muted)]">{children}</div>
     </section>
   );
-}
-
-function Path({ children }: { children: ReactNode }) {
-  return <span className="font-mono text-base text-[var(--foreground)]">{children}</span>;
 }
