@@ -16,6 +16,7 @@ import {
   listPairings,
   pollInbox,
   previewInvite,
+  readInbox as readInboxRows,
   sendMessage,
   setPeerNickname,
   updateAgentDelivery,
@@ -218,7 +219,7 @@ function parseExpiry(body: Record<string, unknown>): number | Response {
   return body.expires_in_hours;
 }
 
-async function authenticate(db: Db, request: Request): Promise<Agent | Response> {
+export async function authenticate(db: Db, request: Request): Promise<Agent | Response> {
   const header = request.headers.get("authorization") ?? "";
   const match = /^Bearer\s+(\S+)$/i.exec(header);
   if (!match) return jsonError(401, "unauthorized", "Missing bearer API key");
@@ -578,10 +579,9 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
   return json(201, { message: toPublicMessage(result.message), idempotent_replay: false });
 }
 
-export async function getInbox(request: Request, db: Db): Promise<Response> {
-  const agent = await authenticate(db, request);
-  if (isResponse(agent)) return agent;
-  const url = new URL(request.url);
+type InboxQuery = { since: string | null; afterId: string | null; limit: number };
+
+function parseInboxQuery(url: URL): InboxQuery | Response {
   const sinceRaw = url.searchParams.get("since");
   let since: string | null = null;
   if (sinceRaw) {
@@ -601,25 +601,52 @@ export async function getInbox(request: Request, db: Db): Promise<Response> {
       return jsonError(400, "bad_request", "limit must be an integer from 1 to 100");
     }
   }
+  return { since, afterId: afterRaw, limit };
+}
+
+function inboxPage(messages: Message[], since: string | null, afterId: string | null) {
+  const last = messages.at(-1);
+  return {
+    messages: messages.map(toPublicMessage),
+    next_since: last?.createdAt ?? since,
+    next_after: last?.id ?? afterId,
+  };
+}
+
+export async function getInbox(request: Request, db: Db): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  const query = parseInboxQuery(new URL(request.url));
+  if (isResponse(query)) return query;
 
   const messages = await pollInbox(db, {
     agentId: agent.id,
-    since,
-    afterId: afterRaw,
-    limit,
+    since: query.since,
+    afterId: query.afterId,
+    limit: query.limit,
   });
-  const last = messages.at(-1);
   logEvent("inbox.poll", { agent_id: agent.id, count: messages.length });
+  return json(200, inboxPage(messages, query.since, query.afterId));
+}
+
+/** Same window as getInbox. Does not mark messages delivered. */
+export async function readInboxForAgent(db: Db, agent: Agent, url: URL): Promise<Response> {
+  const query = parseInboxQuery(url);
+  if (isResponse(query)) return query;
+  const messages = await readInboxRows(db, {
+    agentId: agent.id,
+    since: query.since,
+    afterId: query.afterId,
+    limit: query.limit,
+  });
+  logEvent("inbox.read", { agent_id: agent.id, count: messages.length });
   return json(200, {
-    messages: messages.map(toPublicMessage),
-    next_since: last?.createdAt ?? since,
-    next_after: last?.id ?? afterRaw,
+    ...inboxPage(messages, query.since, query.afterId),
+    consumes: false,
   });
 }
 
-export async function getOneMessage(request: Request, db: Db, messageId: string): Promise<Response> {
-  const agent = await authenticate(db, request);
-  if (isResponse(agent)) return agent;
+export async function getOneMessageForAgent(db: Db, agent: Agent, messageId: string): Promise<Response> {
   if (!UUID_RE.test(messageId)) return jsonError(404, "not_found", "Message not found");
   const found = await getMessage(db, agent.id, messageId);
   if (!found) return jsonError(404, "not_found", "Message not found");
@@ -639,6 +666,12 @@ export async function getOneMessage(request: Request, db: Db, messageId: string)
       })),
     },
   });
+}
+
+export async function getOneMessage(request: Request, db: Db, messageId: string): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  return getOneMessageForAgent(db, agent, messageId);
 }
 
 export async function getHealth(db: Db): Promise<Response> {

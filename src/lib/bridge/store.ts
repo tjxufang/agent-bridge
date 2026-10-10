@@ -830,6 +830,56 @@ export async function pollInbox(
   return rows.map(mapMessage);
 }
 
+/**
+ * Same selection as pollInbox. This query only reads: it does not mark
+ * delivery, increment attempt_count, or enqueue a wake.
+ */
+export async function readInbox(
+  db: Db,
+  input: { agentId: string; since: string | null; afterId: string | null; limit: number },
+): Promise<Message[]> {
+  const rows = await db.query(
+    `SELECT
+       m.id,
+       m.from_agent_id,
+       m.to_agent_id,
+       m.body,
+       m.payload,
+       m.idempotency_key,
+       m.client_ts,
+       m.created_at,
+       d.status AS delivery_status,
+       d.mode AS delivery_mode,
+       d.attempt_count,
+       d.delivered_at,
+       d.last_attempt_at,
+       d.last_error
+     FROM messages m
+     JOIN delivery_attempts d
+       ON d.message_id = m.id
+      AND d.to_agent_id = m.to_agent_id
+     WHERE m.to_agent_id = $1
+       AND (
+         d.status = 'pending'
+         OR (
+           $2::timestamptz IS NOT NULL
+           AND (
+             m.created_at > $2::timestamptz
+             OR (
+               $4::uuid IS NOT NULL
+               AND m.created_at = $2::timestamptz
+               AND m.id > $4::uuid
+             )
+           )
+         )
+       )
+     ORDER BY m.created_at ASC, m.id ASC
+     LIMIT $3`,
+    [input.agentId, input.since, input.limit, input.afterId],
+  );
+  return rows.map(mapMessage);
+}
+
 export async function getMessage(
   db: Db,
   agentId: string,
