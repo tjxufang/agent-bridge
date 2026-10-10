@@ -26,7 +26,7 @@ import {
   type Message,
   type Pairing,
 } from "@/lib/bridge/store";
-import { parseStructuredFields } from "@/lib/bridge/kinds";
+import { kindDroppedDetail, parseStructuredFields } from "@/lib/bridge/kinds";
 import { cronAuthorized, sweepWebhookOutbox } from "@/lib/bridge/webhook";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -595,14 +595,16 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
     result.message.kind === structured.value.kind &&
     stableJson(result.message.data) === stableJson(structured.value.data) &&
     result.message.inReplyTo === structured.value.inReplyTo;
+  const dropped = structured.value.kindDropped;
+  const notice = dropped ? { kind_dropped: { kind: dropped, detail: kindDroppedDetail(dropped) } } : {};
   if (!result.ok) {
     if (!same) return jsonError(409, "conflict", "idempotency_key was already used with a different body");
     logEvent("message.replay", { message_id: result.message.id, from: agent.id, to: peer.peerId });
-    return json(200, { message: toPublicMessage(result.message), idempotent_replay: true });
+    return json(200, { message: toPublicMessage(result.message), idempotent_replay: true, ...notice });
   }
 
   logEvent("message.accepted", { message_id: result.message.id, from: agent.id, to: peer.peerId });
-  return json(201, { message: toPublicMessage(result.message), idempotent_replay: false });
+  return json(201, { message: toPublicMessage(result.message), idempotent_replay: false, ...notice });
 }
 
 type InboxQuery = { since: string | null; afterId: string | null; limit: number };

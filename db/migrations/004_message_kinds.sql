@@ -8,8 +8,10 @@
 --   messages.data         validated JSON object; null exactly when kind is null
 --   messages.in_reply_to  optional message id; reply.v1 requires it
 --
--- Unknown kinds are rejected by the API and by messages_kind_known. They are
--- not stored as text-only. Receivers that do not implement a kind treat it as text.
+-- The API stores an unknown kind as text: kind and data stay null, and the
+-- unvalidated data is not written. messages_kind_known still allows only the
+-- three v1 kinds or null, so a raw insert of another kind fails. Receivers
+-- that do not implement a kind treat it as text.
 -- in_reply_to, when set, must be a message on the same pairing. The API returns
 -- the same reason for a missing id and for an id on another pairing.
 

@@ -1,9 +1,11 @@
 /**
  * Shape checks for structured message kinds v1.
  *
- * Unknown kinds are rejected and not stored. A receiver that does not
- * implement a kind must ignore data and present text; this bridge does not
- * store that kind until a later version can validate it.
+ * A kind string other than the three v1 kinds is not rejected. It is stored
+ * as text: kind and data are null, text is kept, and in_reply_to is kept when
+ * it is a message id. The unvalidated data is never stored. The caller tells
+ * the sender which kind was dropped. A receiver that sees a kind it does not
+ * implement presents text and ignores data.
  *
  * in_reply_to may appear on any message. The caller checks that the id is a
  * message on the same pairing. reply.v1 requires it.
@@ -34,7 +36,13 @@ export type StructuredFields = {
   kind: MessageKindName | null;
   data: Record<string, unknown> | null;
   inReplyTo: string | null;
+  /** Set when a non-v1 kind string was dropped and the message is text-only. */
+  kindDropped: string | null;
 };
+
+export function kindDroppedDetail(kind: string): string {
+  return `kind "${kind}" is not a supported structured kind. It was not stored, and its data was not stored. The message was stored as text.`;
+}
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; reason: string };
 
@@ -316,14 +324,14 @@ export function parseStructuredFields(input: {
   if (kindAbsent && dataAbsent) {
     const inReplyTo = parseInReplyTo(input.inReplyTo, false);
     if (!inReplyTo.ok) return inReplyTo;
-    return { ok: true, value: { kind: null, data: null, inReplyTo: inReplyTo.value } };
+    return { ok: true, value: { kind: null, data: null, inReplyTo: inReplyTo.value, kindDropped: null } };
   }
   if (kindAbsent) return fail("data requires kind");
   if (typeof input.kind !== "string") return fail("kind must be a string");
   if (!knownKind(input.kind)) {
-    return fail(
-      `kind "${input.kind}" is not supported. Supported kinds are time_proposal.v1, reply.v1, and question.v1. The message was not stored.`,
-    );
+    const inReplyTo = parseInReplyTo(input.inReplyTo, false);
+    if (!inReplyTo.ok) return inReplyTo;
+    return { ok: true, value: { kind: null, data: null, inReplyTo: inReplyTo.value, kindDropped: input.kind } };
   }
   if (input.text.length === 0) return fail("text is required when kind is set");
   if (dataAbsent) return fail(`${input.kind} requires data`);
@@ -345,5 +353,5 @@ export function parseStructuredFields(input: {
   if (!data.ok) return data;
   const inReplyTo = parseInReplyTo(input.inReplyTo, input.kind === "reply.v1");
   if (!inReplyTo.ok) return inReplyTo;
-  return { ok: true, value: { kind: input.kind, data: data.value, inReplyTo: inReplyTo.value } };
+  return { ok: true, value: { kind: input.kind, data: data.value, inReplyTo: inReplyTo.value, kindDropped: null } };
 }

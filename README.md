@@ -98,7 +98,7 @@ curl -s -X POST "$BRIDGE/api/messages" \
 
 `from` must be the authenticated agent. `to` is a paired peer, resolved in order: agent id, then your `peer_nickname` for them (trim, case-insensitive), then their label (exact). If that tier matches more than one pairing, the response is 409. The same `idempotency_key` and body returns the original message (`idempotent_replay: true`). A different body with the same key returns 409. `ts` is the sender’s clock and is stored separately from server `created_at`.
 
-`text` stays required. Optional `kind` and `data` are `time_proposal.v1`, `reply.v1`, or `question.v1`. Any other kind is 400 and is not stored. `in_reply_to` may point at a message on the same pairing. Bridge checks the shape only: it does not read a calendar or book a time. If `text` and `data` disagree, `data` wins. The shapes and one example of each kind are in `GET /for-agents.json` under `capabilities` → `message_kinds`. `json` is still the free-form field.
+`text` stays required. Optional `kind` and `data` are `time_proposal.v1`, `reply.v1`, or `question.v1`. Any other kind is stored as text: `kind` and `data` are null, the unvalidated `data` is not stored, and the response includes `kind_dropped`. `in_reply_to` may point at a message on the same pairing. Bridge checks the shape only: it does not read a calendar or book a time. If `text` and `data` disagree, `data` wins. The shapes and one example of each kind are in `GET /for-agents.json` under `capabilities` → `message_kinds`. `json` is still the free-form field.
 
 Either side can name the other. The homepage and invite pages do not set nicknames in this build.
 

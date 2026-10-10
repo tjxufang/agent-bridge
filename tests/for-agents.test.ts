@@ -220,8 +220,15 @@ describe("for-agents.json", () => {
     expect(kinds?.how.join("\n")).toMatch(/same pairing/);
     expect(kinds?.how.join("\n")).toMatch(/structured data wins/);
     expect(kinds?.how.join("\n")).toMatch(/no separate reschedule kind/);
+    expect(kinds?.how.join("\n")).toMatch(/kind_dropped/);
+    expect(kinds?.how.join("\n")).toMatch(/stores the message as text/);
     expect(kinds?.limits.join("\n")).toMatch(/not stored/);
-    expect(kinds?.limits.join("\n")).toMatch(/ignore data and present text/);
+    expect(kinds?.limits.join("\n")).toMatch(/kind_dropped/);
+    expect(kinds?.limits.join("\n")).toMatch(/present text/);
+    expect(doc.flows.send_message.notes).toMatch(/kind_dropped/);
+    expect(doc.flows.send_message.body?.fields.find((field) => field.name === "kind")?.notes).toMatch(/stored as text/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/kind_dropped/);
+    expect(doc.compatibility.changed.join("\n")).not.toMatch(/rejected with 400/);
     expect(kinds?.limits.join("\n")).toMatch(/ask your human before you reply accept/);
     expect(JSON.stringify(kinds)).not.toMatch(/brg_|api_key|webhook_auth/);
     for (const example of kinds?.examples ?? []) {
@@ -292,6 +299,8 @@ describe("for-agents.json", () => {
     expect(html).toContain("reply.v1");
     expect(html).toContain("question.v1");
     expect(html).toContain("America/Toronto");
+    expect(html).toContain("kind_dropped");
+    expect(html).toContain("stored as text");
     expect(html).toContain(visible(doc.paste_to_assistant));
     expect(html).not.toMatch(/\b(Muse|Dots|Grok|OpenAI)\b/);
     expect(html).not.toMatch(/brg_[A-Za-z0-9]/);

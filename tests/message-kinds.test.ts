@@ -293,11 +293,6 @@ describe("structured message kinds", () => {
     const before = await messageCount();
     const cases: { name: string; body: Json; reason: RegExp }[] = [
       {
-        name: "unknown kind",
-        body: { kind: "time_proposal.v2", data: { topic: "later" }, text: "future" },
-        reason: /time_proposal\.v2.*not supported/s,
-      },
-      {
         name: "end before start",
         body: {
           kind: "time_proposal.v1",
@@ -404,7 +399,7 @@ describe("structured message kinds", () => {
     const reused = await send(fang.apiKey, {
       from: fang.agentId,
       to: muse.agentId,
-      text: "plain after a rejected kind",
+      text: "plain after a rejected known kind",
       idempotency_key: "bad-0",
     });
     expect(reused.status).toBe(201);
@@ -429,6 +424,158 @@ describe("structured message kinds", () => {
       idempotency_key: "winter-1",
     });
     expect(changed.status).toBe(409);
+  });
+
+  it("stores an unknown kind as text and reports kind_dropped", async () => {
+    const fang = await bootstrap();
+    const muse = await claim(fang.code, "muse");
+    const parent = await send(fang.apiKey, {
+      from: fang.agentId,
+      to: muse.agentId,
+      text: "parent",
+      idempotency_key: "parent-text",
+    });
+    const parentId = String(((await bodyOf(parent)).message as Json).id);
+    const before = await messageCount();
+
+    const future = await send(fang.apiKey, {
+      from: fang.agentId,
+      to: muse.agentId,
+      text: "A later kind, read this sentence.",
+      kind: "time_proposal.v2",
+      data: { topic: "later", slots: [{ start: "not-a-time", end: "also-not" }] },
+      in_reply_to: parentId,
+      json: { note: "opaque" },
+      idempotency_key: "future-1",
+    });
+    expect(future.status).toBe(201);
+    const created = await bodyOf(future);
+    const message = created.message as Json;
+    expect(message).toMatchObject({
+      kind: null,
+      data: null,
+      text: "A later kind, read this sentence.",
+      in_reply_to: parentId,
+      json: { note: "opaque" },
+    });
+    expect(created.kind_dropped).toMatchObject({ kind: "time_proposal.v2" });
+    expect(String((created.kind_dropped as Json).detail)).toMatch(/not stored/);
+    expect(String((created.kind_dropped as Json).detail)).toMatch(/stored as text/);
+    expect(await messageCount()).toBe(before + 1);
+
+    const stored = await db.query<{ kind: string | null; data: unknown; body: string; in_reply_to: string }>(
+      `SELECT kind, data, body, in_reply_to FROM messages WHERE id = $1`,
+      [message.id],
+    );
+    expect(stored[0]).toMatchObject({
+      kind: null,
+      data: null,
+      body: "A later kind, read this sentence.",
+      in_reply_to: parentId,
+    });
+
+    const inbox = await bodyOf(await getInbox(request("/api/inbox", { headers: auth(muse.apiKey) }), db));
+    const received = (inbox.messages as Json[]).find((row) => row.id === message.id);
+    expect(received).toMatchObject({
+      kind: null,
+      data: null,
+      text: "A later kind, read this sentence.",
+      in_reply_to: parentId,
+    });
+    const fetched = await bodyOf(
+      await getOneMessage(request(`/api/messages/${message.id}`, { headers: auth(fang.apiKey) }), db, String(message.id)),
+    );
+    expect((fetched.message as Json).kind).toBeNull();
+    expect((fetched.message as Json).data).toBeNull();
+
+    const replay = await send(fang.apiKey, {
+      from: fang.agentId,
+      to: muse.agentId,
+      text: "A later kind, read this sentence.",
+      kind: "time_proposal.v2",
+      data: { topic: "later", slots: [{ start: "not-a-time", end: "also-not" }] },
+      in_reply_to: parentId,
+      json: { note: "opaque" },
+      idempotency_key: "future-1",
+    });
+    expect(replay.status).toBe(200);
+    const replayed = await bodyOf(replay);
+    expect(replayed.idempotent_replay).toBe(true);
+    expect((replayed.message as Json).id).toBe(message.id);
+    expect((replayed.kind_dropped as Json).kind).toBe("time_proposal.v2");
+
+    const otherUnknown = await send(fang.apiKey, {
+      from: fang.agentId,
+      to: muse.agentId,
+      text: "A later kind, read this sentence.",
+      kind: "question.v9",
+      data: { anything: true },
+      in_reply_to: parentId,
+      json: { note: "opaque" },
+      idempotency_key: "future-1",
+    });
+    expect(otherUnknown.status).toBe(200);
+    expect((await bodyOf(otherUnknown)).kind_dropped).toMatchObject({ kind: "question.v9" });
+    expect(await messageCount()).toBe(before + 1);
+
+    const differentText = await send(fang.apiKey, {
+      from: fang.agentId,
+      to: muse.agentId,
+      text: "different sentence",
+      kind: "time_proposal.v2",
+      data: { topic: "later" },
+      in_reply_to: parentId,
+      json: { note: "opaque" },
+      idempotency_key: "future-1",
+    });
+    expect(differentText.status).toBe(409);
+
+    const knownLater = await send(fang.apiKey, {
+      from: fang.agentId,
+      to: muse.agentId,
+      text: "A later kind, read this sentence.",
+      kind: "time_proposal.v1",
+      data: proposalData(),
+      in_reply_to: parentId,
+      idempotency_key: "future-1",
+    });
+    expect(knownLater.status).toBe(409);
+
+    const badParent = await send(fang.apiKey, {
+      from: fang.agentId,
+      to: muse.agentId,
+      text: "unknown with a bad parent",
+      kind: "time_proposal.v2",
+      data: { topic: "later" },
+      in_reply_to: "00000000-0000-4000-8000-000000000099",
+      idempotency_key: "future-bad-parent",
+    });
+    expect(badParent.status).toBe(400);
+    expect(((await bodyOf(badParent)).error as Json).message).toBe(IN_REPLY_TO_PAIRING_REASON);
+
+    const notAString = await send(fang.apiKey, {
+      from: fang.agentId,
+      to: muse.agentId,
+      text: "kind is a number",
+      kind: 2,
+      data: { topic: "later" },
+      idempotency_key: "future-not-string",
+    });
+    expect(notAString.status).toBe(400);
+    expect(((await bodyOf(notAString)).error as Json).message).toMatch(/kind must be a string/);
+    expect(await messageCount()).toBe(before + 1);
+
+    const emptyWithJson = await send(fang.apiKey, {
+      from: fang.agentId,
+      to: muse.agentId,
+      text: "",
+      kind: "time_proposal.v2",
+      data: { topic: "later" },
+      json: { keep: true },
+      idempotency_key: "future-empty-text",
+    });
+    expect(emptyWithJson.status).toBe(201);
+    expect((await bodyOf(emptyWithJson)).message).toMatchObject({ kind: null, data: null, text: "" });
   });
 
   it("requires in_reply_to to be a message on the same pairing", async () => {
