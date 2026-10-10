@@ -284,4 +284,46 @@ describe("mcp read tools", () => {
     );
     expect(openStream.status).toBe(405);
   });
+
+  it("returns kind, data, and in_reply_to without consuming the inbox", async () => {
+    const fang = await bootstrap();
+    const muse = await claim(fang.code, "muse");
+    const sent = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({
+          from: fang.agentId,
+          to: muse.agentId,
+          text: "Dinner Wednesday at 7pm Toronto.",
+          kind: "time_proposal.v1",
+          data: {
+            topic: "dinner",
+            duration_minutes: 90,
+            tz: "America/Toronto",
+            slots: [{ start: "2026-10-14T19:00-04:00", end: "2026-10-14T20:30-04:00" }],
+          },
+          idempotency_key: "mcp-kind-1",
+        }),
+      }),
+      db,
+    );
+    expect(sent.status).toBe(201);
+    const messageId = String(((await bodyOf(sent)).message as Json).id);
+
+    const read = await mcpPost(muse.apiKey, "tools/call", { name: "read_inbox", arguments: {} });
+    const inbox = JSON.parse(toolText(read.message)) as Json;
+    expect((inbox.messages as Json[])[0]).toMatchObject({
+      id: messageId,
+      kind: "time_proposal.v1",
+      text: "Dinner Wednesday at 7pm Toronto.",
+      data: { topic: "dinner", tz: "America/Toronto" },
+      in_reply_to: null,
+    });
+
+    const one = await mcpPost(fang.apiKey, "tools/call", { name: "get_message", arguments: { id: messageId } });
+    const got = JSON.parse(toolText(one.message)) as Json;
+    expect(got.message).toMatchObject({ id: messageId, kind: "time_proposal.v1", in_reply_to: null });
+    expect(await deliveryOf(messageId)).toEqual([{ status: "pending", attempt_count: 0, mode: "poll" }]);
+  });
 });

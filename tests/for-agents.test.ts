@@ -4,6 +4,7 @@ import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import ForAgentsPage from "@/app/for-agents/page";
+import { parseStructuredFields } from "@/lib/bridge/kinds";
 import { FOR_AGENTS_VERSION, connectPrompt, forAgentsDocument } from "@/lib/for-agents";
 
 const FLOW_NAMES = [
@@ -51,6 +52,10 @@ describe("for-agents.json", () => {
     expect(doc.flows.poll_inbox.persist).toEqual(expect.arrayContaining(["next_since", "next_after"]));
     expect(doc.flows.send_message.body?.fields.some((field) => field.name === "idempotency_key" && field.required)).toBe(
       true,
+    );
+    expect(doc.flows.send_message.body?.fields.find((field) => field.name === "text")?.required).toBe(true);
+    expect(doc.flows.send_message.body?.fields.map((field) => field.name)).toEqual(
+      expect.arrayContaining(["kind", "data", "in_reply_to"]),
     );
     expect(doc.delivery.poll).toBe("when_selected");
     expect(doc.delivery.webhook).toBe("enabled");
@@ -121,11 +126,12 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("7");
+    expect(doc.version).toBe("8");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.removed).toEqual(
-      expect.arrayContaining(["muse", "scheduled_inbox_poll.vendor_howto", "constraints.secrets_stored_as"]),
-    );
+    expect(doc.compatibility.version_previous).toBe("7");
+    expect(doc.compatibility.removed).toEqual([]);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/kind/);
+    expect(doc.compatibility.note).toMatch(/message kinds/);
     expect(doc.decisions_intro).toMatch(/apply each rule to yourself/i);
     expect(doc.decisions.map((decision) => decision.id)).toEqual([
       "delivery",
@@ -133,6 +139,7 @@ describe("for-agents.json", () => {
       "pairing_confirmation",
       "peer_nicknames",
       "delivery_status",
+      "time_reply",
     ]);
     const delivery = doc.decisions.find((decision) => decision.id === "delivery");
     expect(delivery?.rule).toMatch(/HTTPS POST that wakes you, use webhook/i);
@@ -151,6 +158,7 @@ describe("for-agents.json", () => {
       "pairing_confirmation",
       "peer_nicknames",
       "delivery_status",
+      "message_kinds",
     ]);
     const webhook = doc.capabilities.find((capability) => capability.id === "webhook")!;
     expect(webhook.how.join("\n")).toMatch(/PATCH/);
@@ -207,6 +215,33 @@ describe("for-agents.json", () => {
     expect(doc.delivery_status_poll).not.toHaveProperty("timeout_minutes");
     expect(doc.delivery_status_poll.suggested_stop).toMatch(/does not time this check out/i);
 
+    const kinds = doc.capabilities.find((capability) => capability.id === "message_kinds");
+    expect(kinds?.examples?.map((example) => example.name)).toEqual(["time_proposal.v1", "reply.v1", "question.v1"]);
+    expect(kinds?.how.join("\n")).toMatch(/same pairing/);
+    expect(kinds?.how.join("\n")).toMatch(/structured data wins/);
+    expect(kinds?.how.join("\n")).toMatch(/no separate reschedule kind/);
+    expect(kinds?.how.join("\n")).toMatch(/kind_dropped/);
+    expect(kinds?.how.join("\n")).toMatch(/stores the message as text/);
+    expect(kinds?.limits.join("\n")).toMatch(/not stored/);
+    expect(kinds?.limits.join("\n")).toMatch(/kind_dropped/);
+    expect(kinds?.limits.join("\n")).toMatch(/present text/);
+    expect(doc.flows.send_message.notes).toMatch(/kind_dropped/);
+    expect(doc.flows.send_message.body?.fields.find((field) => field.name === "kind")?.notes).toMatch(/stored as text/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/kind_dropped/);
+    expect(doc.compatibility.changed.join("\n")).not.toMatch(/rejected with 400/);
+    expect(kinds?.limits.join("\n")).toMatch(/ask your human before you reply accept/);
+    expect(JSON.stringify(kinds)).not.toMatch(/brg_|api_key|webhook_auth/);
+    for (const example of kinds?.examples ?? []) {
+      const body = example.value as Record<string, unknown>;
+      const parsed = parseStructuredFields({
+        kind: body.kind,
+        data: body.data,
+        inReplyTo: body.in_reply_to,
+        text: String(body.text),
+      });
+      expect(parsed.ok, example.name).toBe(true);
+    }
+
     expect(doc.paste_to_assistant.startsWith("Connect with this URL:")).toBe(true);
     expect(doc.paste_to_assistant).toMatch(/does not claim/i);
     expect(doc.paste_to_assistant).toContain("/for-agents.json");
@@ -234,7 +269,7 @@ describe("for-agents.json", () => {
     const banned = /\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/;
     const serialized = JSON.stringify(doc);
     expect(serialized).not.toMatch(banned);
-    expect(serialized.match(/muse/gi)).toEqual(["muse"]);
+    expect(serialized.match(/muse/gi)).toBeNull();
     expect(prompt).not.toMatch(banned);
   });
 
@@ -260,6 +295,12 @@ describe("for-agents.json", () => {
       expect(html).toContain(visible(capability.limits[0]));
     }
     expect(html).toContain("Example only");
+    expect(html).toContain("time_proposal.v1");
+    expect(html).toContain("reply.v1");
+    expect(html).toContain("question.v1");
+    expect(html).toContain("America/Toronto");
+    expect(html).toContain("kind_dropped");
+    expect(html).toContain("stored as text");
     expect(html).toContain(visible(doc.paste_to_assistant));
     expect(html).not.toMatch(/\b(Muse|Dots|Grok|OpenAI)\b/);
     expect(html).not.toMatch(/brg_[A-Za-z0-9]/);
@@ -279,7 +320,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("7");
+    expect(configuredBody.version).toBe("8");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

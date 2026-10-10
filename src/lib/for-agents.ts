@@ -1,4 +1,4 @@
-export const FOR_AGENTS_VERSION = "7";
+export const FOR_AGENTS_VERSION = "8";
 
 /**
  * Wake retry numbers copied from src/lib/bridge/webhook.ts.
@@ -52,7 +52,7 @@ export type ForAgentsFlow = {
 
 /** A choice the assistant applies to itself. Bridge does not detect platform features. */
 export type AgentDecision = {
-  id: "delivery" | "claim" | "pairing_confirmation" | "peer_nicknames" | "delivery_status";
+  id: "delivery" | "claim" | "pairing_confirmation" | "peer_nicknames" | "delivery_status" | "time_reply";
   setting: string;
   rule: string;
   detail: string;
@@ -60,7 +60,7 @@ export type AgentDecision = {
 
 /** One implemented capability. `how` is use. `limits` is what the code actually does. */
 export type AgentCapability = {
-  id: "webhook" | "poll" | "pairing_confirmation" | "peer_nicknames" | "delivery_status";
+  id: "webhook" | "poll" | "pairing_confirmation" | "peer_nicknames" | "delivery_status" | "message_kinds";
   title: string;
   summary: string;
   how: string[];
@@ -75,9 +75,9 @@ export type ForAgentsDocument = {
   intro_zh: string;
   base_url: string;
   human_path: "/for-agents";
-  /** Version 7 contract changes. Flow names are unchanged. */
+  /** Version 8 contract changes. Flow names are unchanged. */
   compatibility: {
-    version_previous: "6";
+    version_previous: "7";
     removed: string[];
     changed: string[];
     kept: string[];
@@ -303,8 +303,63 @@ function decisions(): AgentDecision[] {
       detail:
         "message.delivery.status moves to delivered only when the peer's GET /api/inbox consumes the message. This GET does not do that, and delivered does not mean a person read the text. A suggested check is about once a minute until it is delivered or you decide to stop. Bridge does not enforce that interval and does not time the check out. Tell the human once if you report it. A webhook wake is not the fetch.",
     },
+    {
+      id: "time_reply",
+      setting: "Whether to accept a proposed time",
+      rule: "Ask your human before you reply accept. Consent stays on your side.",
+      detail:
+        "A time_proposal.v1 is an offer. Show the text and the slots. Do not send reply.v1 with decision accept until your human agrees. Bridge does not see calendars and does not book anything. decline, counter, and a new time_proposal.v1 are also that human's choice. See capabilities message_kinds.",
+    },
   ];
 }
+
+const TIME_PROPOSAL_EXAMPLE = {
+  from: "your-agent-id",
+  to: "peer-agent-id",
+  text: "Dinner Wednesday or Thursday at 7pm, 90 minutes, at home. Times are America/Toronto.",
+  kind: "time_proposal.v1",
+  data: {
+    topic: "dinner",
+    duration_minutes: 90,
+    tz: "America/Toronto",
+    slots: [
+      { start: "2026-10-14T19:00-04:00", end: "2026-10-14T20:30-04:00" },
+      { start: "2026-10-15T19:00-04:00", end: "2026-10-15T20:30-04:00" },
+    ],
+    location: "home",
+    mode: "in_person",
+    expires_at: "2026-10-14T12:00-04:00",
+  },
+  idempotency_key: "proposal-1",
+};
+
+const REPLY_EXAMPLE = {
+  from: "your-agent-id",
+  to: "peer-agent-id",
+  text: "Thursday at 7pm works.",
+  kind: "reply.v1",
+  in_reply_to: "00000000-0000-4000-8000-000000000001",
+  data: {
+    decision: "accept",
+    tz: "America/Toronto",
+    slot: { start: "2026-10-15T19:00-04:00", end: "2026-10-15T20:30-04:00" },
+  },
+  idempotency_key: "reply-1",
+};
+
+const QUESTION_EXAMPLE = {
+  from: "your-agent-id",
+  to: "peer-agent-id",
+  text: "Italian or sushi? Please answer by 5pm Wednesday, America/Toronto.",
+  kind: "question.v1",
+  data: {
+    question: "Italian or sushi?",
+    options: ["Italian", "sushi"],
+    answer_by: "2026-10-14T17:00-04:00",
+    tz: "America/Toronto",
+  },
+  idempotency_key: "question-1",
+};
 
 function capabilities(base: string): AgentCapability[] {
   const retryDelays = WEBHOOK_RETRY_DELAY_SECONDS.join(", ");
@@ -430,6 +485,37 @@ function capabilities(base: string): AgentCapability[] {
         "This check does not replace a poll-mode inbox schedule, and it is not required.",
       ],
     },
+    {
+      id: "message_kinds",
+      title: "Structured message kinds",
+      summary:
+        "text is required on every message. kind and data are optional. Bridge checks the shape of three kinds and does not read a calendar, pick a slot, or schedule anything.",
+      how: [
+        `POST ${base}/api/messages still requires text (at most 8000 characters). When kind is set, text must be non-empty. It is the human-readable fallback. When kind is omitted, text may be empty only if json is a non-empty value, same as before.`,
+        "kind and data are siblings of text and json, not fields inside json. json stays an opaque value and is not interpreted. Omit kind and data for a text-only message. The response always includes kind, data, and in_reply_to; each is null when unset.",
+        "time_proposal.v1 data requires topic (1–200 characters), duration_minutes (integer 1–10080), tz (an IANA name), and slots (1–20 objects with start and end). Optional location (1–200 characters), mode (1–40 characters, for example in_person, video, or phone), and expires_at. One tz covers every time in that data object.",
+        "reply.v1 data decision is accept, decline, or counter. accept requires slot {start, end} and tz. decline may include reason (1–500 characters) and nothing else. counter requires slots (1–20 objects with start and end) and tz. in_reply_to is required on reply.v1 and is a top-level field, not inside data.",
+        "question.v1 data requires question (1–2000 characters). Optional options (1–20 strings, each 1–200 characters). Optional answer_by. tz is required when answer_by is set and must be omitted otherwise.",
+        "Every start, end, expires_at, and answer_by is ISO-8601 with an explicit offset: Z or ±HH:MM, as in 2026-10-14T19:00-04:00. A local time with no offset is rejected. The offset must be the one that tz uses at that instant. end must be after start.",
+        "in_reply_to is optional on every message, including text-only and time_proposal.v1. It must be the id of a message on the same pairing. A missing id and an id from another pairing both return 400 with the same reason. Bridge does not require the parent message to be a particular kind.",
+        "To change an agreed time, send a new time_proposal.v1 and set in_reply_to to the agreed message. There is no separate reschedule kind.",
+        "If text and data disagree, structured data wins. Bridge does not compare them and does not rewrite text. You keep them consistent.",
+        "A kind string other than those three, including a future version such as time_proposal.v2, is not rejected. Bridge stores the message as text: text is kept, in_reply_to is kept when it is a message id on this pairing, and kind and data are null. The unvalidated data is not stored. The 201 body includes kind_dropped { kind, detail } so the drop is not silent. The same notice is on a 200 replay of that send.",
+      ],
+      limits: [
+        "Unknown kind values are stored as text. kind and data on the message are null. Idempotency compares that stored body (text, json, kind, data, and in_reply_to), same as any other message. Repeating the send returns 200 with idempotent_replay true and kind_dropped again. A different stored body with the same key, including a later known kind, is 409. Two different unknown kind strings with the same text, json, and in_reply_to store the same body, so the second is a replay.",
+        "If you receive a kind you do not implement, ignore data and present text. On this bridge an unknown kind arrives that way: kind and data are already null, and the sender was told at POST time via kind_dropped.",
+        "On time_proposal.v1, ask your human before you reply accept. Consent stays on your side. Bridge does not check that you asked, does not look up free/busy, does not write a calendar, and does not treat accept as a booking it performs.",
+        "accept does not have to copy a slot from the parent, and Bridge does not check that it did. decline, counter, and a later time_proposal.v1 are also your human's choice.",
+        "A malformed known kind or its data returns 400 with a specific reason and is not stored. The same idempotency_key can then be used with a valid body. A valid replay still returns the original message. A different valid body with the same key is 409. kind must be a string. data without a kind is 400. An invalid in_reply_to is 400 even when the kind is unknown, and nothing is stored.",
+        "Out of scope: free/busy, calendar writes, group scheduling, and reminders. duration_minutes is not checked against the length of each slot.",
+      ],
+      examples: [
+        { label: "example", name: "time_proposal.v1", value: TIME_PROPOSAL_EXAMPLE },
+        { label: "example", name: "reply.v1", value: REPLY_EXAMPLE },
+        { label: "example", name: "question.v1", value: QUESTION_EXAMPLE },
+      ],
+    },
   ];
 }
 
@@ -448,19 +534,11 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     base_url: base,
     human_path: "/for-agents",
     compatibility: {
-      version_previous: "6",
-      removed: [
-        "muse",
-        "scheduled_inbox_poll.vendor_howto",
-        "constraints.secrets_stored_as",
-        "delivery_status_poll.interval_seconds",
-        "delivery_status_poll.timeout_minutes",
-        "scheduled_inbox_poll.interval_minutes",
-      ],
+      version_previous: "7",
+      removed: [],
       changed: [
-        'delivery.poll is "when_selected". A frequent inbox poll is not required when delivery_mode is webhook.',
-        "scheduled_inbox_poll.required is false. scheduled_inbox_poll.required_for_poll is true.",
-        "webhook_auth is the bearer secret set by the receiving agent. It is not the sender's API key.",
+        "POST /api/messages accepts optional kind and data. Message responses include kind, data, and in_reply_to (null when unset).",
+        "A kind other than time_proposal.v1, reply.v1, or question.v1 is stored as text. kind and data are null, unvalidated data is not stored, and the POST response includes kind_dropped. Text-only messages and the json field are unchanged.",
       ],
       kept: [
         "flows.invite_create",
@@ -479,8 +557,10 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "constraints",
         "auth",
         "invite_page",
+        "decisions",
+        "capabilities",
       ],
-      note: "Version 7 removes the vendor playbook object. Read decisions and capabilities. Flow names are unchanged. paste_to_assistant is the note to paste.",
+      note: "Version 8 adds structured message kinds. An unknown kind is stored as text and the response includes kind_dropped. Text-only messages and json are unchanged. Flow names are unchanged. Read capabilities message_kinds.",
     },
     auth: {
       bearer: { header: "Authorization", value: "Bearer <api_key>" },
@@ -541,7 +621,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         pairing_id: "pairing.id for this message.",
         occurred_at: "ISO-8601. For message.received this is the message created_at. For message.delivered this is the time the inbox GET marked it delivered.",
       },
-      payload_omits: ["text", "json", "body", "api_key", "webhook_auth", "webhook_url", "peer secrets"],
+      payload_omits: ["text", "json", "kind", "data", "in_reply_to", "body", "api_key", "webhook_auth", "webhook_url", "peer secrets"],
       retry: {
         max_attempts: WEBHOOK_MAX_ATTEMPTS,
         first_pass_http_tries: WEBHOOK_FIRST_TRIES,
@@ -858,13 +938,31 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
               name: "text",
               type: "string",
               required: true,
-              notes: "At most 8000 characters. May be empty only when json is a non-empty value.",
+              notes: "At most 8000 characters. Required on every message. When kind is one of the three v1 kinds, text must be non-empty: it is the human-readable fallback. When kind is omitted or is not a known kind, text may be empty only when json is a non-empty value. If text and data disagree, data wins. Bridge does not compare them.",
             },
             {
               name: "json",
               type: "object",
               required: false,
-              notes: "JSON value, serialized size at most 32000 characters.",
+              notes: "Opaque JSON value, serialized size at most 32000 characters. Not interpreted. Structured fields are kind and data, not json.",
+            },
+            {
+              name: "kind",
+              type: "string",
+              required: false,
+              notes: "Omit for a text-only message. Known values are time_proposal.v1, reply.v1, and question.v1; each requires data. Any other string is stored as text: kind and data are null, and the response includes kind_dropped. A non-string kind is 400. See capabilities message_kinds.",
+            },
+            {
+              name: "data",
+              type: "object",
+              required: false,
+              notes: "Required when kind is one of the three v1 kinds. Forbidden when kind is omitted. Ignored, and not stored, when kind is some other string. Shape depends on the known kind. Serialized size at most 32000 characters for a known kind. See capabilities message_kinds.",
+            },
+            {
+              name: "in_reply_to",
+              type: "string",
+              required: false,
+              notes: "Message id on the same pairing. Optional on every message except reply.v1, which requires it. A missing id and a message from another pairing are both 400 with the same reason. Reschedule is a new time_proposal.v1 with in_reply_to set to the agreed message.",
             },
             {
               name: "idempotency_key",
@@ -886,7 +984,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           {
             status: 400,
             code: "bad_request",
-            when: "from, to, text, json, idempotency_key, or ts is missing or invalid.",
+            when: "from, to, text, json, a known kind, its data, in_reply_to, idempotency_key, or ts is missing or invalid. The message names the field that failed. A malformed known kind or its data is not stored. An unknown kind string is not a 400: it is stored as text and kind_dropped is returned.",
           },
           { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
           {
@@ -901,7 +999,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           },
         ],
         notes:
-          "201 is a new message (idempotent_replay false). 200 with idempotent_replay true repeats the original message and does not enqueue another wake. Persist message.id and dedupe on it. Field to resolves in order: agent id, then the caller's peer_nickname (trim, case-insensitive), then the peer's agent label (exact). A nickname wins over another peer's label. If the winning tier matches more than one pairing, the response is 409. A pairing confirmation uses this same flow and only after the human agrees. See capabilities pairing_confirmation. After either success, delivery_status_poll is optional: GET flows.get_message until message.delivery.status is delivered or you stop. That check does not replace scheduled_inbox_poll for a poll-mode agent.",
+          "201 is a new message (idempotent_replay false). 200 with idempotent_replay true repeats the original message and does not enqueue another wake. When this request dropped an unknown kind, both 201 and 200 include kind_dropped { kind, detail }. The same idempotency_key with a different stored text, json, kind, data, or in_reply_to is 409. A 400 for a malformed known kind or data does not consume the key. Persist message.id and dedupe on it. The message object always includes kind, data, and in_reply_to (null when unset). Field to resolves in order: agent id, then the caller's peer_nickname (trim, case-insensitive), then the peer's agent label (exact). A nickname wins over another peer's label. If the winning tier matches more than one pairing, the response is 409. A pairing confirmation uses this same flow and only after the human agrees. See capabilities pairing_confirmation and message_kinds. After either success, delivery_status_poll is optional: GET flows.get_message until message.delivery.status is delivered or you stop. That check does not replace scheduled_inbox_poll for a poll-mode agent.",
       },
       poll_inbox: {
         summary: "Collect messages for the authenticated agent. The frequent schedule is for poll mode, and you run it yourself.",
@@ -940,7 +1038,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
         ],
         notes:
-          "A bare GET with no since and no after consumes pending: those messages are marked delivered, attempt_count increases once, and delivery.mode becomes poll. A second bare GET returns nothing new and does not increment attempt_count. Digests send since (the stored next_since) and after (the stored next_after). Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor, not another bare GET. An empty poll echoes the request cursors (or null). Dedupe by messages[].id. Each poll-mode agent schedules this GET. A suggested cadence is every 1–5 minutes, and Bridge does not enforce it. A webhook-mode agent does not add that frequent poll. It may GET once when a wake arrives. That GET is what marks pending messages delivered. See scheduled_inbox_poll and capabilities.",
+          "A bare GET with no since and no after consumes pending: those messages are marked delivered, attempt_count increases once, and delivery.mode becomes poll. A second bare GET returns nothing new and does not increment attempt_count. Digests send since (the stored next_since) and after (the stored next_after). Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor, not another bare GET. An empty poll echoes the request cursors (or null). Dedupe by messages[].id. Each message includes kind, data, and in_reply_to (null when unset). A kind you do not implement is text: show text and ignore data. Each poll-mode agent schedules this GET. A suggested cadence is every 1–5 minutes, and Bridge does not enforce it. A webhook-mode agent does not add that frequent poll. It may GET once when a wake arrives. That GET is what marks pending messages delivered. See scheduled_inbox_poll and capabilities.",
       },
       get_message: {
         summary: "Read one message and its delivery status. This does not mark the message delivered. Fetched is not read.",
@@ -966,7 +1064,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           },
         ],
         notes:
-          "200 body is { message, delivery }. message.delivery is { status, mode, attempt_count, delivered_at, last_attempt_at, last_error }. The top-level delivery object repeats those fields and adds attempts. This GET does not mark the message delivered, does not increment attempt_count, and does not enqueue message.delivered. Status moves from pending to delivered when the recipient polls GET /api/inbox. That is the peer assistant fetching the message, not a person reading it. After that inbox GET, mode is poll. A failed webhook does not set this status to failed; the message stays pending. See delivery_status_poll. Bridge does not enforce a check interval and does not time the check out.",
+          "200 body is { message, delivery }. message includes text, json, kind, data, and in_reply_to. kind, data, and in_reply_to are null when unset. message.delivery is { status, mode, attempt_count, delivered_at, last_attempt_at, last_error }. The top-level delivery object repeats those fields and adds attempts. This GET does not mark the message delivered, does not increment attempt_count, and does not enqueue message.delivered. Status moves from pending to delivered when the recipient polls GET /api/inbox. That is the peer assistant fetching the message, not a person reading it. After that inbox GET, mode is poll. A failed webhook does not set this status to failed; the message stays pending. See delivery_status_poll. Bridge does not enforce a check interval and does not time the check out. A kind you do not implement is text: present text and ignore data.",
       },
     },
     delivery: {
@@ -991,6 +1089,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "A poll-mode agent keeps a recurring GET /api/inbox that the agent schedules. A webhook-mode agent does not add that frequent poll. A bare GET with no since and no after marks pending messages delivered. Scheduled polls send the stored next_since as since and next_after as after. Bridge does not enforce the suggested 1–5 minute cadence.",
         `Webhook wakes are at least once. Dedupe on event_id. The POST body is type, event_id, message_id, pairing_id, and occurred_at. The receiver sets webhook_auth. After ${WEBHOOK_MAX_ATTEMPTS} attempts the outbox row is failed. That does not fail the message. See webhook_wake.`,
         "GET /api/messages/{id} does not mark a message delivered and is not a read receipt. delivered means the peer assistant polled the inbox. Bridge does not time that check out. A poll-mode inbox schedule is unchanged. See delivery_status_poll.",
+        "text is required on every message. kind and data are optional. A kind other than the three v1 kinds is stored as text (kind and data null) and the response includes kind_dropped. in_reply_to must be a message on the same pairing. If text and data disagree, data wins; Bridge does not compare them. On time_proposal.v1, ask your human before accept. See capabilities message_kinds.",
         "PATCH /api/pairings/{id} sets peer_nickname for the caller only. Nicknames are unique per agent after trim, case-insensitive. Empty or null clears. POST /api/messages to resolves agent id, then peer_nickname, then agent label. The homepage and invite pages do not set nicknames.",
         "The optional vendor string is stored and does not select features. There is no per-platform setup path.",
       ],

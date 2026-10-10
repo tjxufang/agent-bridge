@@ -14,6 +14,7 @@ import {
   getMessage,
   getPairing,
   listPairings,
+  messageOnPairing,
   pollInbox,
   previewInvite,
   readInbox as readInboxRows,
@@ -25,6 +26,7 @@ import {
   type Message,
   type Pairing,
 } from "@/lib/bridge/store";
+import { kindDroppedDetail, parseStructuredFields } from "@/lib/bridge/kinds";
 import { cronAuthorized, sweepWebhookOutbox } from "@/lib/bridge/webhook";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -63,6 +65,9 @@ function toPublicMessage(message: Message) {
     to: message.to,
     text: message.text,
     json: message.json,
+    kind: message.kind,
+    data: message.data,
+    in_reply_to: message.inReplyTo,
     idempotency_key: message.idempotencyKey,
     ts: message.ts,
     created_at: message.createdAt,
@@ -527,9 +532,6 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
     return jsonError(400, "bad_request", "text must be a string of at most 8000 characters");
   }
   const payload = body.json === undefined ? null : body.json;
-  if (text.length === 0 && (payload == null || (typeof payload === "object" && payload && Object.keys(payload as object).length === 0 && !Array.isArray(payload)))) {
-    return jsonError(400, "bad_request", "text or json is required");
-  }
   let payloadSize = 0;
   if (payload != null) {
     try {
@@ -538,6 +540,20 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
       return jsonError(400, "bad_request", "json must be serializable");
     }
     if (payloadSize > 32000) return jsonError(400, "bad_request", "json is too large");
+  }
+
+  const structured = parseStructuredFields({
+    kind: body.kind,
+    data: body.data,
+    inReplyTo: body.in_reply_to,
+    text,
+  });
+  if (!structured.ok) return jsonError(400, "bad_request", structured.reason);
+  const jsonEmpty =
+    payload == null ||
+    (typeof payload === "object" && payload && Object.keys(payload as object).length === 0 && !Array.isArray(payload));
+  if (!structured.value.kind && text.length === 0 && jsonEmpty) {
+    return jsonError(400, "bad_request", "text or json is required");
   }
 
   let clientTs: string | null = null;
@@ -554,12 +570,19 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
   }
   if (!peer) return jsonError(403, "forbidden", "recipient is not paired with this agent");
 
+  if (structured.value.inReplyTo && !(await messageOnPairing(db, peer.pairingId, structured.value.inReplyTo))) {
+    return jsonError(400, "bad_request", "in_reply_to must reference a message in this pairing");
+  }
+
   const result = await sendMessage(db, {
     pairingId: peer.pairingId,
     fromAgentId: agent.id,
     toAgentId: peer.peerId,
     text,
     payload,
+    kind: structured.value.kind,
+    data: structured.value.data,
+    inReplyTo: structured.value.inReplyTo,
     idempotencyKey: body.idempotency_key,
     clientTs,
     deliveryMode: peer.deliveryMode,
@@ -568,15 +591,20 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
   const same =
     result.message.to.toLowerCase() === peer.peerId.toLowerCase() &&
     result.message.text === text &&
-    stableJson(result.message.json) === stableJson(payload);
+    stableJson(result.message.json) === stableJson(payload) &&
+    result.message.kind === structured.value.kind &&
+    stableJson(result.message.data) === stableJson(structured.value.data) &&
+    result.message.inReplyTo === structured.value.inReplyTo;
+  const dropped = structured.value.kindDropped;
+  const notice = dropped ? { kind_dropped: { kind: dropped, detail: kindDroppedDetail(dropped) } } : {};
   if (!result.ok) {
     if (!same) return jsonError(409, "conflict", "idempotency_key was already used with a different body");
     logEvent("message.replay", { message_id: result.message.id, from: agent.id, to: peer.peerId });
-    return json(200, { message: toPublicMessage(result.message), idempotent_replay: true });
+    return json(200, { message: toPublicMessage(result.message), idempotent_replay: true, ...notice });
   }
 
   logEvent("message.accepted", { message_id: result.message.id, from: agent.id, to: peer.peerId });
-  return json(201, { message: toPublicMessage(result.message), idempotent_replay: false });
+  return json(201, { message: toPublicMessage(result.message), idempotent_replay: false, ...notice });
 }
 
 type InboxQuery = { since: string | null; afterId: string | null; limit: number };
