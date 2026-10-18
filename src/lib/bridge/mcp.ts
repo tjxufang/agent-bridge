@@ -6,6 +6,7 @@ import {
   getOneMessageForAgent,
   readInboxForAgent,
 } from "@/lib/bridge/handlers";
+import { selfTestForAgent } from "@/lib/bridge/selftest";
 import type { Agent } from "@/lib/bridge/store";
 import type { Db } from "@/lib/db";
 import { isResponse } from "@/lib/http";
@@ -19,6 +20,16 @@ const READ_ONLY = {
   idempotentHint: true,
   openWorldHint: false,
 } as const;
+
+const SELFTEST = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
+} as const;
+
+const SELFTEST_DESCRIPTION =
+  "Confirm this agent's own setup. In webhook mode this performs one test POST of bridge.selftest to this agent's own webhook only. In poll mode it reports the last inbox poll time. It writes no messages. get_message and read_inbox stay read-only.";
 
 function withoutAuthorization(request: Request): Request {
   const headers = new Headers(request.headers);
@@ -71,6 +82,17 @@ function registerTools(server: McpServer, db: Db, agent: Agent) {
       return toolResult(await readInboxForAgent(db, agent, new URL(`https://bridge.example/api/inbox?${params}`)));
     },
   );
+
+  server.registerTool(
+    "selftest",
+    {
+      title: "Self-test",
+      description: SELFTEST_DESCRIPTION,
+      inputSchema: z.object({}),
+      annotations: SELFTEST,
+    },
+    async () => toolResult(await selfTestForAgent(db, agent)),
+  );
 }
 
 /**
@@ -84,7 +106,7 @@ export async function handleMcp(request: Request, db: Db): Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, db, agent), {
     serverInfo: MCP_SERVER_INFO,
     instructions:
-      "Read-only. get_message and read_inbox do not change delivery status. Messages include text, and kind, data, and in_reply_to when set.",
+      "get_message and read_inbox are read-only and do not change delivery status. selftest performs a test call to this agent's own webhook only when delivery_mode is webhook, reports the last inbox poll time when delivery_mode is poll, and writes no messages. Messages include text, and kind, data, and in_reply_to when set.",
     maxSubscriptions: 0,
     verboseLogs: false,
   });

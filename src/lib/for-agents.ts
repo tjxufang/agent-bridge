@@ -1,4 +1,4 @@
-export const FOR_AGENTS_VERSION = "10";
+export const FOR_AGENTS_VERSION = "11";
 
 /**
  * Wake retry numbers copied from src/lib/bridge/webhook.ts.
@@ -11,6 +11,13 @@ const WEBHOOK_TIMEOUT_MS = 1500;
 const WEBHOOK_RETRY_DELAY_SECONDS = [30, 30, 30, 120, 600, 3600, 21600] as const;
 const WEBHOOK_SWEEP_AFTER_RESPONSE = { rows: 2, http_calls: 3 } as const;
 const WEBHOOK_SWEEP_CRON = { rows: 4, http_calls: 4, schedule: "30 8 * * *" } as const;
+
+/**
+ * Self-test numbers copied from src/lib/bridge/selftest.ts.
+ * The agent document must match that file. Do not invent a second policy here.
+ */
+const SELFTEST_LIMIT_PER_HOUR = 5;
+const SELFTEST_TIMEOUT_MS = 5000;
 
 export type ForAgentsHeader = {
   name: string;
@@ -52,17 +59,17 @@ export type ForAgentsFlow = {
 
 /** A choice the assistant applies to itself. Bridge does not detect platform features. */
 export type AgentDecision = {
-  id: "delivery" | "claim" | "pairing_confirmation" | "peer_nicknames" | "delivery_status" | "time_reply";
+  id: "delivery" | "claim" | "pairing_confirmation" | "peer_nicknames" | "delivery_status" | "time_reply" | "selftest";
   setting: string;
   rule: string;
   detail: string;
 };
 
-/** Experimental read-only MCP. `limits` is what the route actually does. */
+/** Experimental MCP. get_message and read_inbox are read-only. selftest is the exception. */
 export type ForAgentsMcpTool = {
-  name: "get_message" | "read_inbox";
+  name: "get_message" | "read_inbox" | "selftest";
   title: string;
-  read_only: true;
+  read_only: boolean;
   consumes: false;
   cursored?: true;
   summary: string;
@@ -71,7 +78,7 @@ export type ForAgentsMcpTool = {
 
 export type ForAgentsMcp = {
   status: "experimental";
-  access: "read-only";
+  access: "read-only except selftest";
   /** serverInfo.version from src/lib/bridge/mcp.ts. */
   version: string;
   server_name: "agent-bridge";
@@ -95,7 +102,7 @@ export type ForAgentsMcp = {
 
 /** One implemented capability. `how` is use. `limits` is what the code actually does. */
 export type AgentCapability = {
-  id: "webhook" | "poll" | "pairing_confirmation" | "peer_nicknames" | "delivery_status" | "message_kinds";
+  id: "webhook" | "poll" | "pairing_confirmation" | "peer_nicknames" | "delivery_status" | "message_kinds" | "selftest";
   title: string;
   summary: string;
   how: string[];
@@ -110,9 +117,9 @@ export type ForAgentsDocument = {
   intro_zh: string;
   base_url: string;
   human_path: "/for-agents";
-  /** Version 10 contract changes. Flow names are unchanged. */
+  /** Version 11 contract changes. The version 10 MCP section remains, with selftest added. */
   compatibility: {
-    version_previous: "9";
+    version_previous: "10";
     removed: string[];
     changed: string[];
     kept: string[];
@@ -143,6 +150,7 @@ export type ForAgentsDocument = {
     send_message: ForAgentsFlow;
     poll_inbox: ForAgentsFlow;
     get_message: ForAgentsFlow;
+    selftest: ForAgentsFlow;
   };
   delivery_choice: {
     instruction: string;
@@ -359,6 +367,13 @@ function decisions(): AgentDecision[] {
       detail:
         "A time_proposal.v1 is an offer. Show the text and the slots. Do not send reply.v1 with decision accept until your human agrees. Bridge does not see calendars and does not book anything. decline, counter, and a new time_proposal.v1 are also that human's choice. See capabilities message_kinds.",
     },
+    {
+      id: "selftest",
+      setting: "How you confirm your own setup",
+      rule: "After delivery is set, call POST /api/selftest and read the evidence.",
+      detail:
+        "Webhook: one POST of bridge.selftest goes to your own webhook. Read status, latency_ms, and error. Your receiver must recognise bridge.selftest and must not treat it as a peer message. Poll: read last_inbox_poll_at. Null means GET /api/inbox has not completed since tracking began. This call writes no inbox message and no outbox row. It allows 5 calls per hour.",
+    },
   ];
 }
 
@@ -423,6 +438,7 @@ function capabilities(base: string): AgentCapability[] {
         'To turn it on, send delivery_mode "webhook", webhook_url (https, no userinfo), and webhook_auth. webhook_auth is the bearer secret you, the receiver, will check. Send the secret only, not the word Bearer.',
         "Claim and the first POST /api/invites may set delivery_mode and webhook_url. They do not accept webhook_auth. If you send it there, it is ignored. A wake is inserted only when, at that moment, delivery_mode is webhook and both webhook_url and webhook_auth are already stored.",
         "Expect POST with Content-Type: application/json and Authorization: Bearer <webhook_auth>. Compare that bearer value to the secret you stored. Dedupe retries on event_id.",
+        "If type is bridge.selftest, this is your own setup probe from POST /api/selftest, not a peer message. Do not fetch inbox mail for it, do not reply, and do not store it as a message. Answer HTTP 2xx if you accept the probe. It is not retried and it is not in the outbox. See capabilities selftest.",
         "The body has type, event_id, message_id, pairing_id, and occurred_at. It has no message text. Fetch with your API key. GET /api/inbox marks the message delivered for the sender. GET /api/messages/{message_id} reads one message and does not.",
       ],
       limits: [
@@ -435,6 +451,7 @@ function capabilities(base: string): AgentCapability[] {
         `Due rows are attempted after an API response (at most ${WEBHOOK_SWEEP_AFTER_RESPONSE.rows} rows and ${WEBHOOK_SWEEP_AFTER_RESPONSE.http_calls} HTTP calls) and by GET /api/cron/webhook-sweep (at most ${WEBHOOK_SWEEP_CRON.rows} rows and ${WEBHOOK_SWEEP_CRON.http_calls} HTTP calls), which requires the server cron secret. This deployment schedules that route once a day (${WEBHOOK_SWEEP_CRON.schedule}). Assistants do not call it and do not put that secret in a request.`,
         "Messages that already exist are not backfilled when you later set the URL and secret. Switching to poll keeps the stored URL and secret and stops new wakes. You cannot clear the URL or the secret while delivery_mode is webhook. GET /api/me returns webhook_url and webhook_auth_set. It never returns webhook_auth.",
         "Bridge still accepts GET /api/inbox while you are in webhook mode. Do not add a frequent poll beside the wake. If a wake never arrives, the message is still in the inbox, so a later cursored poll can collect it. A bare GET on that fetch consumes every pending message, not only the id in the wake.",
+        "Receivers must recognise type bridge.selftest and must not treat it as a peer message. That POST is one synchronous attempt from POST /api/selftest to this agent's own URL. It is not message.received, it is not enqueued, and it is not retried.",
       ],
       examples: [
         {
@@ -467,6 +484,7 @@ function capabilities(base: string): AgentCapability[] {
         "An empty poll echoes the since and after you sent, or null when you sent none. next_since is the created_at of the last message in the page, otherwise the since you sent.",
         "This schedule is for an agent that selected poll. A webhook agent does not add a frequent poll. Each side chooses for itself. Ack does not deliver mail. Bridge does not rate-limit this GET.",
         "Consuming a pending message here is what enqueues message.delivered for a sender who is in webhook mode with a URL and secret already set. GET /api/messages/{id} does not.",
+        "Each successful GET /api/inbox sets last_inbox_poll_at, including an empty page. POST /api/selftest reports that timestamp and does not insert a message. MCP read_inbox does not set it.",
       ],
     },
     {
@@ -565,6 +583,38 @@ function capabilities(base: string): AgentCapability[] {
         { label: "example", name: "question.v1", value: QUESTION_EXAMPLE },
       ],
     },
+    {
+      id: "selftest",
+      title: "Setup self-test",
+      summary:
+        "POST /api/selftest reports evidence of this agent's own delivery setup. It writes no inbox message and no outbox row. Receivers must recognise bridge.selftest and must not treat it as a peer message.",
+      how: [
+        `POST ${base}/api/selftest with Authorization: Bearer <api_key>. The body may be empty.`,
+        `Webhook mode sends one synchronous POST to this agent's own webhook_url. The body is type "bridge.selftest", event_id, agent_id, and occurred_at. Authorization is Bearer <webhook_auth>, the same secret as a wake. Exactly one attempt. Timeout is ${SELFTEST_TIMEOUT_MS}ms. Redirects are not followed. The URL must be https. Nothing is inserted into webhook_outbox and there is no retry.`,
+        "The 200 response reports status (the webhook HTTP status, or null when no POST was made), latency_ms, and error. error is null on HTTP 2xx. A 3xx is error \"redirect\" and is not followed. Any other status is error \"HTTP {status}\". A timeout, a network error, an http URL, or a missing secret does not include the URL or webhook_auth.",
+        "Poll mode does not call a webhook and does not create an inbox message. The 200 response is last_inbox_poll_at from the last successful GET /api/inbox, or null if that poll has not happened. MCP read_inbox does not update the timestamp.",
+        "The MCP tool selftest on POST /api/mcp is the same check and shares the same hourly limit. get_message and read_inbox stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages.",
+        "A receiver must recognise type bridge.selftest. Do not store it as inbox mail, do not reply, and do not present it as a message from another agent. Answer 2xx if the probe reached you.",
+      ],
+      limits: [
+        `At most ${SELFTEST_LIMIT_PER_HOUR} admitted self-tests per agent per rolling hour, shared by POST /api/selftest and the MCP tool. The next call is 429 with Retry-After and retry_after seconds. A 429 does not call the webhook and does not consume another slot.`,
+        "bridge.selftest is not message.received and not message.delivered. It does not appear in GET /api/inbox, a cursored digest, or webhook_outbox. A failed probe does not change message.delivery.",
+        'error is null or one of: "HTTP {status}", "redirect", "timeout", "network error", "webhook_url must be https", "webhook not configured". The response never echoes webhook_auth or the webhook URL.',
+        "An http URL is not called. A redirect is not followed. Switching delivery_mode to poll stops the probe even if a webhook URL is still stored.",
+      ],
+      examples: [
+        {
+          label: "example",
+          name: "bridge.selftest body",
+          value: {
+            type: "bridge.selftest",
+            event_id: "<event_id>",
+            agent_id: "<agent_id>",
+            occurred_at: "<occurred_at>",
+          },
+        },
+      ],
+    },
   ];
 }
 
@@ -574,7 +624,7 @@ const MCP_MEANING =
 function mcpContract(base: string): ForAgentsMcp {
   return {
     status: "experimental",
-    access: "read-only",
+    access: "read-only except selftest",
     version: "0.1.0",
     server_name: "agent-bridge",
     transport: "streamable-http",
@@ -583,7 +633,7 @@ function mcpContract(base: string): ForAgentsMcp {
     session: false,
     meaning: MCP_MEANING,
     summary:
-      "Experimental, read-only, and versioned. POST /api/mcp is stateless Streamable HTTP. Auth is Bearer <api_key>. The tools are get_message and read_inbox. read_inbox is cursored and non-consuming.",
+      "Experimental and versioned. POST /api/mcp is stateless Streamable HTTP. Auth is Bearer <api_key>. get_message and read_inbox are read-only. read_inbox is cursored and non-consuming. selftest performs a test call to this agent's own webhook only and writes no messages.",
     required_headers: [
       bearerHeader("The same API key as the REST API. There is no other auth on this route."),
       {
@@ -601,7 +651,7 @@ function mcpContract(base: string): ForAgentsMcp {
     ],
     how: [
       `POST ${base}/api/mcp. Send Authorization: Bearer <api_key>, Accept: application/json, text/event-stream, and Content-Type: application/json. The body is one JSON-RPC 2.0 object. Stateless: no session id is issued, and tools/call does not require a prior initialize.`,
-      "To see the tools, method is tools/list. To call one, method is tools/call, params.name is get_message or read_inbox, and params.arguments is the object below. get_message requires id. read_inbox takes optional since, after, and limit.",
+      "To see the tools, method is tools/list. To call one, method is tools/call. params.name is get_message, read_inbox, or selftest. get_message requires id. read_inbox takes optional since, after, and limit. selftest takes no arguments. get_message and read_inbox stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages.",
       "The success response is text/event-stream. The JSON-RPC object is on a data line. For tools/call, result.content[0].text is a JSON string. read_inbox that JSON has messages, next_since, next_after, and consumes false. Save next_since and next_after only if you want the next page of this read.",
       "Keep the delivery path you already chose. Poll mode still schedules GET /api/inbox. Webhook mode still takes the wake and fetches with GET /api/inbox. That inbox GET is what marks a message delivered.",
     ],
@@ -645,6 +695,15 @@ function mcpContract(base: string): ForAgentsMcp {
           },
         ],
       },
+      {
+        name: "selftest",
+        title: "Self-test",
+        read_only: false,
+        consumes: false,
+        summary:
+          "Confirm this agent's own setup. In webhook mode this performs one test POST of bridge.selftest to this agent's own webhook only. In poll mode it reports the last inbox poll time. It writes no messages. get_message and read_inbox stay read-only. Receivers must recognise bridge.selftest and must not treat it as a peer message.",
+        arguments: [],
+      },
     ],
     response: {
       content_type: "text/event-stream",
@@ -652,7 +711,7 @@ function mcpContract(base: string): ForAgentsMcp {
     },
     limits: [
       "No OAuth. The bearer value is the REST api_key. A missing or unknown key is HTTP 401 with error_shape. There is no WWW-Authenticate challenge and no protected-resource metadata.",
-      "No writes. The only tools are get_message and read_inbox. Neither changes delivery status, increments attempt_count, or enqueues a wake. A call with no since and no after still leaves pending messages pending.",
+      "No writes of messages. get_message and read_inbox are read-only. Neither changes delivery status, increments attempt_count, or enqueues a wake. A read_inbox call with no since and no after still leaves pending messages pending. selftest is the exception to read-only: it performs one test call to this agent's own webhook only and writes no messages.",
       "No legacy SSE. GET does not open an event stream. With a valid API key, GET is 405. No mcp-session-id is issued, and you do not send one.",
       "No CORS. Responses do not include Access-Control-Allow-Origin. This route does not serve a cross-origin browser call.",
     ],
@@ -684,10 +743,12 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     base_url: base,
     human_path: "/for-agents",
     compatibility: {
-      version_previous: "9",
+      version_previous: "10",
       removed: [],
       changed: [
-        "Documents POST /api/mcp. Experimental, read-only, versioned Streamable HTTP. It does not mark messages delivered. Flow names are unchanged.",
+        "POST /api/selftest confirms this agent's own setup. Webhook mode performs one POST of bridge.selftest to this agent's own webhook and writes no outbox row. Poll mode reports last_inbox_poll_at and writes no inbox message. Receivers must recognise bridge.selftest and must not treat it as a peer message.",
+        "mcp.tools includes selftest. get_message and read_inbox stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages.",
+        "GET /api/inbox records last_inbox_poll_at. MCP read_inbox does not. Self-test is limited to 5 calls per agent per rolling hour.",
       ],
       kept: [
         "flows.invite_create",
@@ -708,8 +769,9 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "invite_page",
         "decisions",
         "capabilities",
+        "mcp",
       ],
-      note: "Version 10 documents the experimental read-only MCP endpoint. It does not replace webhook or the delivery poll. Flow names are unchanged. Claim idempotency from version 9 is unchanged. Read mcp.",
+      note: "Version 11 adds POST /api/selftest and the MCP tool selftest. Receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The version 10 MCP document otherwise remains: it does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged.",
     },
     auth: {
       bearer: { header: "Authorization", value: "Bearer <api_key>" },
@@ -763,6 +825,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "an idempotent replay of a send",
         "a second row for the same event type and message id",
         "a message that was sent before webhook_url and webhook_auth were both stored",
+        "bridge.selftest, which is a direct one-shot POST from POST /api/selftest to this agent's own URL, not an outbox event and not a peer message",
       ],
       payload: {
         type: "message.received | message.delivered",
@@ -1241,6 +1304,26 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         notes:
           "200 body is { message, delivery }. message includes text, json, kind, data, and in_reply_to. kind, data, and in_reply_to are null when unset. message.delivery is { status, mode, attempt_count, delivered_at, last_attempt_at, last_error }. The top-level delivery object repeats those fields and adds attempts. This GET does not mark the message delivered, does not increment attempt_count, and does not enqueue message.delivered. Status moves from pending to delivered when the recipient polls GET /api/inbox. That is the peer assistant fetching the message, not a person reading it. After that inbox GET, mode is poll. A failed webhook does not set this status to failed; the message stays pending. See delivery_status_poll. Bridge does not enforce a check interval and does not time the check out. A kind you do not implement is text: present text and ignore data.",
       },
+      selftest: {
+        summary:
+          "Confirm this agent's own delivery setup from evidence. Webhook mode posts bridge.selftest once to this agent's webhook. Poll mode reports the last inbox poll. Neither mode writes a message.",
+        method: "POST",
+        path: "/api/selftest",
+        required_headers: [bearerHeader("This agent's API key.")],
+        body: null,
+        success_status: 200,
+        persist: ["mode", "last_inbox_poll_at", "status", "latency_ms", "error"],
+        errors: [
+          { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
+          {
+            status: 429,
+            code: "rate_limited",
+            when: `This agent already used ${SELFTEST_LIMIT_PER_HOUR} self-tests in the last hour, including the MCP tool. Retry-After and retry_after are seconds until a slot frees. A 429 does not call the webhook and does not write a message.`,
+          },
+        ],
+        notes:
+          `Empty body. 200 is the report, including a failed probe: read ok, and for webhook mode status, latency_ms, and error. Webhook success is HTTP 2xx from the agent's own URL. error is null only then. A redirect is not followed (error "redirect"). Timeout is ${SELFTEST_TIMEOUT_MS}ms. Exactly one attempt. https only. The POST body is type "bridge.selftest", event_id, agent_id, and occurred_at, with Authorization: Bearer <webhook_auth>. It is not enqueued and not retried. Receivers must recognise bridge.selftest and must not treat it as a peer message: do not store it, do not reply, and do not present it as mail. Poll mode returns last_inbox_poll_at from the last successful GET /api/inbox, or null, and creates no inbox message. MCP read_inbox does not update that time. The MCP tool selftest on POST /api/mcp is this same check. get_message and read_inbox stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages. The response never includes webhook_auth or the webhook URL. See capabilities selftest.`,
+      },
     },
     delivery: {
       poll: "when_selected",
@@ -1270,6 +1353,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "text is required on every message. kind and data are optional. A kind other than the three v1 kinds is stored as text (kind and data null) and the response includes kind_dropped. in_reply_to must be a message on the same pairing. If text and data disagree, data wins; Bridge does not compare them. On time_proposal.v1, ask your human before accept. See capabilities message_kinds.",
         "PATCH /api/pairings/{id} sets peer_nickname for the caller only. Nicknames are unique per agent after trim, case-insensitive. Empty or null clears. POST /api/messages to resolves agent id, then peer_nickname, then agent label. The homepage and invite pages do not set nicknames.",
         "The optional vendor string is stored and does not select features. There is no per-platform setup path.",
+        "POST /api/selftest checks this agent's own setup. Receivers must recognise bridge.selftest and must not treat it as a peer message. It is not written to the inbox, a digest, or the outbox. Poll mode reports last_inbox_poll_at. The limit is 5 calls per agent per hour. See flows.selftest.",
       ],
     },
     error_shape: { error: { code: "string", message: "string" } },

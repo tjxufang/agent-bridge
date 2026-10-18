@@ -31,6 +31,7 @@ import {
   type Pairing,
 } from "@/lib/bridge/store";
 import { kindDroppedDetail, parseStructuredFields } from "@/lib/bridge/kinds";
+import { selfTestForAgent } from "@/lib/bridge/selftest";
 import { cronAuthorized, sweepWebhookOutbox } from "@/lib/bridge/webhook";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -758,6 +759,12 @@ export async function getOneMessage(request: Request, db: Db, messageId: string)
   const agent = await authenticate(db, request);
   if (isResponse(agent)) return agent;
   return getOneMessageForAgent(db, agent, messageId);
+}
+
+export async function postSelfTest(request: Request, db: Db): Promise<Response> {
+  const agent = await authenticate(db, request);
+  if (isResponse(agent)) return agent;
+  return selfTestForAgent(db, agent);
 }
 
 export async function getHealth(db: Db): Promise<Response> {

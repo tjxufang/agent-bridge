@@ -17,6 +17,7 @@ const FLOW_NAMES = [
   "send_message",
   "get_message",
   "poll_inbox",
+  "selftest",
 ] as const;
 
 afterEach(() => {
@@ -125,6 +126,13 @@ describe("for-agents.json", () => {
     expect(doc.flows.get_message.errors.find((error) => error.status === 404)?.code).toBe("not_found");
     expect(doc.flows.get_message.notes).toMatch(/does not mark the message delivered/i);
     expect(doc.flows.get_message.notes).toMatch(/not a person reading/i);
+    expect(doc.flows.selftest).toMatchObject({ method: "POST", path: "/api/selftest", success_status: 200 });
+    expect(doc.flows.selftest.notes).toMatch(/bridge\.selftest/);
+    expect(doc.flows.selftest.notes).toMatch(/must not treat it as a peer message/i);
+    expect(doc.flows.selftest.notes).toMatch(/writes no messages/);
+    expect(doc.flows.selftest.notes).toMatch(/own webhook/);
+    expect(doc.flows.selftest.errors.map((error) => error.status).sort()).toEqual([401, 429]);
+    expect(doc.webhook_wake.not_sent_for.join("\n")).toMatch(/bridge\.selftest/);
     expect(doc.flows.send_message.notes).toMatch(/delivery_status_poll/);
     expect(doc.flows.send_message.notes).toMatch(/flows\.get_message/);
     expect(doc.flows.send_message.notes).toMatch(/does not replace scheduled_inbox_poll/);
@@ -136,14 +144,19 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("10");
+    expect(doc.version).toBe("11");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("9");
+    expect(doc.compatibility.version_previous).toBe("10");
     expect(doc.compatibility.removed).toEqual([]);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/\/api\/mcp/);
-    expect(doc.compatibility.note).toMatch(/MCP/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/bridge\.selftest/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/not treat it as a peer message/i);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/writes no messages/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/stay read-only/);
+    expect(doc.compatibility.note).toMatch(/bridge\.selftest/);
+    expect(doc.compatibility.note).toMatch(/not an inbox message/i);
     expect(doc.compatibility.note).toMatch(/does not replace webhook or the delivery poll/);
     expect(doc.compatibility.note).toMatch(/Claim idempotency from version 9 is unchanged/);
+    expect(doc.compatibility.kept).toContain("mcp");
     expect(doc.decisions_intro).toMatch(/apply each rule to yourself/i);
     expect(doc.decisions.map((decision) => decision.id)).toEqual([
       "delivery",
@@ -152,6 +165,7 @@ describe("for-agents.json", () => {
       "peer_nicknames",
       "delivery_status",
       "time_reply",
+      "selftest",
     ]);
     const delivery = doc.decisions.find((decision) => decision.id === "delivery");
     expect(delivery?.rule).toMatch(/HTTPS POST that wakes you, use webhook/i);
@@ -171,6 +185,7 @@ describe("for-agents.json", () => {
       "peer_nicknames",
       "delivery_status",
       "message_kinds",
+      "selftest",
     ]);
     const webhook = doc.capabilities.find((capability) => capability.id === "webhook")!;
     expect(webhook.how.join("\n")).toMatch(/PATCH/);
@@ -290,7 +305,7 @@ describe("for-agents.json", () => {
     const doc = forAgentsDocument("https://bridge.example");
     expect(doc.mcp).toMatchObject({
       status: "experimental",
-      access: "read-only",
+      access: "read-only except selftest",
       version: MCP_SERVER_INFO.version,
       server_name: MCP_SERVER_INFO.name,
       transport: "streamable-http",
@@ -309,15 +324,22 @@ describe("for-agents.json", () => {
     const authorization = doc.mcp.required_headers.find((header) => header.name === "Authorization");
     expect(authorization?.value).toBe("Bearer <api_key>");
     expect(authorization?.required).toBe(true);
-    expect(doc.mcp.tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox"]);
+    expect(doc.mcp.tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox", "selftest"]);
     const readInbox = doc.mcp.tools.find((tool) => tool.name === "read_inbox");
     expect(readInbox).toMatchObject({ read_only: true, consumes: false, cursored: true });
+    const selftest = doc.mcp.tools.find((tool) => tool.name === "selftest");
+    expect(selftest).toMatchObject({ read_only: false, consumes: false, arguments: [] });
+    expect(selftest?.summary).toMatch(/own webhook/);
+    expect(selftest?.summary).toMatch(/writes no messages/);
+    expect(selftest?.summary).toMatch(/stay read-only/);
     expect(readInbox?.arguments.map((field) => field.name)).toEqual(["since", "after", "limit"]);
     expect(readInbox?.summary).toMatch(/does not mark anything delivered/);
     expect(doc.mcp.response.content_type).toBe("text/event-stream");
     const limits = doc.mcp.limits.join("\n");
     expect(limits).toMatch(/No OAuth/);
-    expect(limits).toMatch(/No writes/);
+    expect(limits).toMatch(/No writes of messages/);
+    expect(limits).toMatch(/selftest is the exception to read-only/);
+    expect(limits).toMatch(/own webhook only and writes no messages/);
     expect(limits).toMatch(/No legacy SSE/);
     expect(limits).toMatch(/No CORS/);
     expect(doc.mcp.how.join("\n")).toMatch(/GET \/api\/inbox/);
@@ -387,7 +409,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("10");
+    expect(configuredBody.version).toBe("11");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;
