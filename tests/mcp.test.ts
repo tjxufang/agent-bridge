@@ -221,7 +221,11 @@ describe("mcp read tools", () => {
     const listed = await mcpPost(muse.apiKey, "tools/list", {});
     expect(listed.response.status).toBe(200);
     const tools = (listed.message.result as Json).tools as Json[];
-    expect(tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox", "selftest"]);
+    const selftest = tools.find((tool) => tool.name === "selftest");
+    expect(String(selftest?.description)).toContain("own webhook");
+    expect(String(selftest?.description)).toContain("writes no messages");
+    expect((selftest?.annotations as Json).readOnlyHint).toBe(false);
     const readInbox = tools.find((tool) => tool.name === "read_inbox");
     expect(String(readInbox?.description)).toContain("does not mark anything delivered");
     expect((readInbox?.annotations as Json).readOnlyHint).toBe(true);

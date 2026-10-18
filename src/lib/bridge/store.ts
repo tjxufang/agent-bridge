@@ -805,12 +805,65 @@ export async function sendMessage(
   return { ok: true, message, replay: false };
 }
 
+export async function lastInboxPollAt(db: Db, agentId: string): Promise<string | null> {
+  const rows = await db.query(`SELECT last_inbox_poll_at FROM agents WHERE id = $1`, [agentId]);
+  return asIso(rows[0]?.last_inbox_poll_at);
+}
+
+export type WebhookTargetResult =
+  | { ok: true; target: { url: string; auth: string } }
+  | { ok: false; error: "webhook_url must be https" | "webhook not configured" };
+
+/** Receiver URL and bearer secret for a webhook-mode agent. Never log the result. */
+export async function loadWebhookTarget(db: Db, agentId: string): Promise<WebhookTargetResult> {
+  const rows = await db.query(
+    `SELECT delivery_mode, webhook_url, webhook_auth FROM agents WHERE id = $1`,
+    [agentId],
+  );
+  const row = rows[0];
+  if (!row || row.delivery_mode !== "webhook") return { ok: false, error: "webhook not configured" };
+  const url = row.webhook_url;
+  const auth = row.webhook_auth;
+  if (typeof url !== "string" || typeof auth !== "string") return { ok: false, error: "webhook not configured" };
+  const key = auth.replace(/\s+$/g, "");
+  if (!key || /[\u0000-\u001F\u007F]/.test(key)) return { ok: false, error: "webhook not configured" };
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { ok: false, error: "webhook not configured" };
+  }
+  if (parsed.username || parsed.password) return { ok: false, error: "webhook not configured" };
+  if (parsed.protocol !== "https:") return { ok: false, error: "webhook_url must be https" };
+  return { ok: true, target: { url: parsed.toString(), auth: key } };
+}
+
+export async function admitSelfTest(
+  db: Db,
+  agentId: string,
+): Promise<{ admitted: true } | { admitted: false; retryAfterSeconds: number }> {
+  const rows = await db.query<{ admitted: unknown; retry_after_seconds: unknown }>(
+    `SELECT admitted, retry_after_seconds FROM bridge_admit_selftest($1::uuid)`,
+    [agentId],
+  );
+  const row = rows[0];
+  if (row && asBool(row.admitted)) return { admitted: true };
+  const seconds = asInt(row?.retry_after_seconds ?? 1);
+  return { admitted: false, retryAfterSeconds: Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 1 };
+}
+
 export async function pollInbox(
   db: Db,
   input: { agentId: string; since: string | null; afterId: string | null; limit: number },
 ): Promise<Message[]> {
   const rows = await db.query(
-    `WITH picked AS (
+    `WITH touch AS (
+       UPDATE agents
+       SET last_inbox_poll_at = now()
+       WHERE id = $1
+       RETURNING id
+     ),
+     picked AS (
        SELECT m.id, m.created_at
        FROM messages m
        JOIN delivery_attempts d
@@ -879,7 +932,8 @@ export async function pollInbox(
        COALESCE(marked.delivered_at, d.delivered_at) AS delivered_at,
        COALESCE(marked.last_attempt_at, d.last_attempt_at) AS last_attempt_at,
        COALESCE(marked.last_error, d.last_error) AS last_error,
-       (SELECT count(*)::int FROM enqueued) AS enqueued_count
+       (SELECT count(*)::int FROM enqueued) AS enqueued_count,
+       (SELECT id FROM touch) AS inbox_poll_touch
      FROM picked
      JOIN messages m ON m.id = picked.id
      JOIN delivery_attempts d ON d.message_id = m.id AND d.to_agent_id = $1
