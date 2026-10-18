@@ -335,21 +335,40 @@ export async function previewInvite(db: Db, codeHash: string): Promise<InvitePre
   };
 }
 
-export type ClaimResult =
-  | {
-      ok: true;
-      agentId: string;
-      pairingId: string;
-      status: PairingStatus;
-      inviterAgentId: string;
-      inviterLabel: string;
-    }
-  | { ok: false; reason: "missing" | "expired" | "claimed" | "unclaimable" };
+export async function inviteClaimTarget(
+  db: Db,
+  codeHash: string,
+): Promise<{ inviterAgentId: string; inviterLabel: string } | null> {
+  const rows = await db.query(
+    `SELECT i.created_by_agent_id, a.label AS inviter_label
+     FROM invites i
+     JOIN agents a ON a.id = i.created_by_agent_id
+     WHERE i.code_hash = $1`,
+    [codeHash],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    inviterAgentId: asString(row.created_by_agent_id),
+    inviterLabel: asString(row.inviter_label),
+  };
+}
 
-export async function claimInvite(
+export type ClaimOnceResult =
+  | { ok: true; outcome: "created" }
+  | { ok: true; outcome: "replay"; nonce: string; ciphertext: string }
+  | { ok: false; reason: "missing" | "expired" | "claimed" | "mismatch" | "unclaimable" };
+
+/**
+ * Claim an invite, or replay the original success for the same idempotency key
+ * and invite code. The replay ciphertext is opaque here. Expired replay rows
+ * are deleted inside the SQL function.
+ */
+export async function claimInviteOnce(
   db: Db,
   input: {
     codeHash: string;
+    idempotencyKeyHash: string;
     displayName: string;
     label: string;
     vendor: string | null;
@@ -357,12 +376,22 @@ export async function claimInvite(
     webhookUrl: string | null;
     apiKeyHash: string;
     apiKeyPrefix: string;
+    userId: string;
+    agentId: string;
+    pairingId: string;
+    replayNonce: string;
+    replayCiphertext: string;
   },
-): Promise<ClaimResult> {
+): Promise<ClaimOnceResult> {
   const rows = await db.query(
-    `SELECT * FROM bridge_claim_invite($1, $2, $3, $4, $5, $6, $7, $8)`,
+    `SELECT outcome, replay_nonce, replay_ciphertext
+     FROM bridge_claim_with_replay(
+       $1, $2, $3, $4, $5, $6, $7, $8, $9,
+       $10::uuid, $11::uuid, $12::uuid, $13, $14
+     )`,
     [
       input.codeHash,
+      input.idempotencyKeyHash,
       input.displayName,
       input.label,
       input.vendor,
@@ -370,30 +399,30 @@ export async function claimInvite(
       input.webhookUrl,
       input.apiKeyHash,
       input.apiKeyPrefix,
+      input.userId,
+      input.agentId,
+      input.pairingId,
+      input.replayNonce,
+      input.replayCiphertext,
     ],
   );
   const row = rows[0];
-  if (row?.agent_id) {
-    return {
-      ok: true,
-      agentId: asString(row.agent_id),
-      pairingId: asString(row.pairing_id),
-      status: (asString(row.pairing_status) || "pending_ack") as PairingStatus,
-      inviterAgentId: asString(row.inviter_agent_id),
-      inviterLabel: asString(row.inviter_label),
-    };
+  const outcome = asString(row?.outcome);
+  if (outcome === "created") return { ok: true, outcome: "created" };
+  if (outcome === "replay") {
+    const nonce = asString(row?.replay_nonce);
+    const ciphertext = asString(row?.replay_ciphertext);
+    if (!nonce || !ciphertext) return { ok: false, reason: "unclaimable" };
+    return { ok: true, outcome: "replay", nonce, ciphertext };
   }
-
-  const existing = await db.query(
-    `SELECT claimed_at, expires_at FROM invites WHERE code_hash = $1`,
-    [input.codeHash],
-  );
-  const invite = existing[0];
-  if (!invite) return { ok: false, reason: "missing" };
-  if (invite.claimed_at != null) return { ok: false, reason: "claimed" };
-  const expiresAt = asIso(invite.expires_at);
-  if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) {
-    return { ok: false, reason: "expired" };
+  if (
+    outcome === "missing" ||
+    outcome === "expired" ||
+    outcome === "claimed" ||
+    outcome === "mismatch" ||
+    outcome === "unclaimable"
+  ) {
+    return { ok: false, reason: outcome };
   }
   return { ok: false, reason: "unclaimable" };
 }

@@ -144,6 +144,7 @@ describe("POST /api/ui/create-invite", () => {
           display_name: "Muse",
           vendor: "muse",
           delivery_mode: "poll",
+          idempotency_key: "claim-ui-1",
         }),
       }),
       db,

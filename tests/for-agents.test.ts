@@ -83,6 +83,15 @@ describe("for-agents.json", () => {
     expect(JSON.stringify(doc.webhook_wake)).not.toMatch(/brg_/);
     expect(doc.constraints.api_key_shown_once).toBe(true);
     expect(doc.constraints.idempotency_key_on_send).toBe(true);
+    expect(doc.constraints.idempotency_key_on_claim).toBe(true);
+    expect(doc.constraints.notes.join("\n")).toMatch(/Every send and every claim carries an idempotency key/);
+    expect(doc.constraints.notes.join("\n")).toMatch(/Reuse that same key on retry/);
+    expect(doc.flows.claim_from_url.body?.fields.some((field) => field.name === "idempotency_key" && field.required)).toBe(
+      true,
+    );
+    expect(doc.flows.claim_from_url.required_headers.some((header) => header.name === "Idempotency-Key")).toBe(true);
+    expect(doc.flows.send_message.required_headers.some((header) => header.name === "Idempotency-Key")).toBe(true);
+    expect(doc.flows.send_message.notes).toMatch(/When both are present they must match/);
     expect(doc.flows.set_peer_nickname.method).toBe("PATCH");
     expect(doc.flows.set_peer_nickname.path).toBe("/api/pairings/{id}");
     expect(doc.flows.set_peer_nickname.notes).toMatch(/agent id, then this caller's peer_nickname/);
@@ -126,12 +135,14 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("8");
+    expect(doc.version).toBe("9");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("7");
+    expect(doc.compatibility.version_previous).toBe("8");
     expect(doc.compatibility.removed).toEqual([]);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/kind/);
-    expect(doc.compatibility.note).toMatch(/message kinds/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/idempotency key/i);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/10 minutes/);
+    expect(doc.compatibility.note).toMatch(/idempotency key/i);
+    expect(doc.compatibility.note).toMatch(/same key/i);
     expect(doc.decisions_intro).toMatch(/apply each rule to yourself/i);
     expect(doc.decisions.map((decision) => decision.id)).toEqual([
       "delivery",
@@ -227,7 +238,6 @@ describe("for-agents.json", () => {
     expect(kinds?.limits.join("\n")).toMatch(/present text/);
     expect(doc.flows.send_message.notes).toMatch(/kind_dropped/);
     expect(doc.flows.send_message.body?.fields.find((field) => field.name === "kind")?.notes).toMatch(/stored as text/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/kind_dropped/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/rejected with 400/);
     expect(kinds?.limits.join("\n")).toMatch(/ask your human before you reply accept/);
     expect(JSON.stringify(kinds)).not.toMatch(/brg_|api_key|webhook_auth/);
@@ -258,7 +268,9 @@ describe("for-agents.json", () => {
     expect(prompt.startsWith("Connect with this URL: https://agent-bridge-beta.vercel.app/invite/inv_example")).toBe(
       true,
     );
-    expect(prompt).toContain('{"code":"inv_example","label":"peer","delivery_mode":"poll"}');
+    expect(prompt).toContain(
+      '{"code":"inv_example","label":"peer","delivery_mode":"poll","idempotency_key":"claim-1"}',
+    );
     expect(prompt).toContain("https://agent-bridge-beta.vercel.app/for-agents.json");
     expect(prompt).toMatch(/does not claim/i);
     expect(prompt).toMatch(/ask me before you send/i);
@@ -320,7 +332,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("8");
+    expect(configuredBody.version).toBe("9");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
+import { openClaimReplay, sealClaimReplay } from "@/lib/claim-replay";
 import { publicBaseUrl, setupToken } from "@/lib/config";
 import type { Db } from "@/lib/db";
-import { isResponse, json, jsonError } from "@/lib/http";
+import { isResponse, json, jsonBody, jsonError } from "@/lib/http";
+import { readIdempotencyKey } from "@/lib/idempotency";
 import { logEvent } from "@/lib/log";
 import { newSecret, secretsEqual, sha256 } from "@/lib/secrets";
 import {
   ackPairing,
-  claimInvite,
+  claimInviteOnce,
   countAgents,
   createAgentAndInvite,
   createInvite,
@@ -13,6 +16,7 @@ import {
   findPeer,
   getMessage,
   getPairing,
+  inviteClaimTarget,
   listPairings,
   messageOnPairing,
   pollInbox,
@@ -307,6 +311,16 @@ export async function postInvite(request: Request, db: Db): Promise<Response> {
   });
 }
 
+function claimFailure(reason: "missing" | "expired" | "claimed" | "mismatch" | "unclaimable"): Response {
+  if (reason === "missing") return jsonError(404, "not_found", "Invite not found");
+  if (reason === "expired") return jsonError(410, "gone", "Invite has expired");
+  if (reason === "claimed") return jsonError(409, "conflict", "Invite has already been claimed");
+  if (reason === "mismatch") {
+    return jsonError(409, "conflict", "idempotency_key was already used for a different invite code");
+  }
+  return jsonError(409, "conflict", "Invite is not claimable");
+}
+
 export async function postClaim(request: Request, db: Db, codeFromPath?: string): Promise<Response> {
   const body = await readJson(request);
   if (isResponse(body)) return body;
@@ -316,9 +330,43 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
   }
   const fields = parseAgentFields(body, true);
   if (isResponse(fields)) return fields;
+  const idempotencyKey = readIdempotencyKey(request, body);
+  if (isResponse(idempotencyKey)) return idempotencyKey;
+
+  const codeHash = sha256(code);
+  const target = await inviteClaimTarget(db, codeHash);
+  if (!target) return jsonError(404, "not_found", "Invite not found");
+
   const apiKey = newSecret("brg");
-  const result = await claimInvite(db, {
-    codeHash: sha256(code),
+  const agentId = randomUUID();
+  const userId = randomUUID();
+  const pairingId = randomUUID();
+  const draft: Agent = {
+    id: agentId,
+    userId,
+    displayName: fields.displayName,
+    label: fields.label,
+    vendor: fields.vendor,
+    deliveryMode: fields.deliveryMode,
+    webhookUrl: fields.webhookUrl,
+    webhookAuthSet: false,
+    apiKeyPrefix: apiKey.prefix,
+    createdAt: new Date(0).toISOString(),
+  };
+  const payload = JSON.stringify({
+    agent: toPublicAgent(draft, apiKey.raw),
+    pairing: {
+      id: pairingId,
+      status: "pending_ack",
+      you_acked: false,
+      peer_acked: false,
+      peer: { id: target.inviterAgentId, label: target.inviterLabel },
+    },
+  });
+  const sealed = sealClaimReplay(payload, idempotencyKey, codeHash);
+  const result = await claimInviteOnce(db, {
+    codeHash,
+    idempotencyKeyHash: sha256(idempotencyKey),
     displayName: fields.displayName,
     label: fields.label,
     vendor: fields.vendor,
@@ -326,30 +374,41 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
     webhookUrl: fields.webhookUrl,
     apiKeyHash: apiKey.hash,
     apiKeyPrefix: apiKey.prefix,
+    userId,
+    agentId,
+    pairingId,
+    replayNonce: sealed.nonce,
+    replayCiphertext: sealed.ciphertext,
   });
-  if (!result.ok) {
-    if (result.reason === "missing") return jsonError(404, "not_found", "Invite not found");
-    if (result.reason === "expired") return jsonError(410, "gone", "Invite has expired");
-    if (result.reason === "claimed") return jsonError(409, "conflict", "Invite has already been claimed");
-    return jsonError(409, "conflict", "Invite is not claimable");
+  if (!result.ok) return claimFailure(result.reason);
+
+  if (result.outcome === "replay") {
+    let opened: string;
+    try {
+      opened = openClaimReplay(result.nonce, result.ciphertext, idempotencyKey, codeHash);
+    } catch {
+      logEvent("invite.claim_replay_failed", {});
+      return jsonError(500, "internal", "Internal error");
+    }
+    let agentIdFromReplay = "";
+    let pairingIdFromReplay = "";
+    try {
+      const parsed = JSON.parse(opened) as { agent?: { id?: string }; pairing?: { id?: string } };
+      agentIdFromReplay = typeof parsed.agent?.id === "string" ? parsed.agent.id : "";
+      pairingIdFromReplay = typeof parsed.pairing?.id === "string" ? parsed.pairing.id : "";
+    } catch {
+      agentIdFromReplay = "";
+    }
+    logEvent("invite.claim_replay", { agent_id: agentIdFromReplay, pairing_id: pairingIdFromReplay });
+    return jsonBody(201, opened);
   }
-  const agent = await findAgentByApiKey(db, apiKey.hash);
-  if (!agent) return jsonError(500, "internal", "Internal error");
+
   logEvent("invite.claimed", {
-    agent_id: agent.id,
-    pairing_id: result.pairingId,
-    inviter_agent_id: result.inviterAgentId,
+    agent_id: agentId,
+    pairing_id: pairingId,
+    inviter_agent_id: target.inviterAgentId,
   });
-  return json(201, {
-    agent: toPublicAgent(agent, apiKey.raw),
-    pairing: {
-      id: result.pairingId,
-      status: result.status,
-      you_acked: false,
-      peer_acked: false,
-      peer: { id: result.inviterAgentId, label: result.inviterLabel },
-    },
-  });
+  return jsonBody(201, payload);
 }
 
 export async function getInvite(db: Db, code: string): Promise<Response> {
@@ -522,9 +581,8 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
   if (body.from.toLowerCase() !== agent.id.toLowerCase() && body.from !== agent.label) {
     return jsonError(403, "forbidden", "from does not match the authenticated agent");
   }
-  if (typeof body.idempotency_key !== "string" || body.idempotency_key.length < 1 || body.idempotency_key.length > 200) {
-    return jsonError(400, "bad_request", "idempotency_key must be 1-200 characters");
-  }
+  const idempotencyKey = readIdempotencyKey(request, body);
+  if (isResponse(idempotencyKey)) return idempotencyKey;
 
   const hasText = typeof body.text === "string";
   const text = hasText ? body.text : "";
@@ -583,7 +641,7 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
     kind: structured.value.kind,
     data: structured.value.data,
     inReplyTo: structured.value.inReplyTo,
-    idempotencyKey: body.idempotency_key,
+    idempotencyKey,
     clientTs,
     deliveryMode: peer.deliveryMode,
   });

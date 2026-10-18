@@ -78,6 +78,7 @@ async function claim(code: string, label: string) {
         display_name: label,
         vendor: "muse",
         delivery_mode: "poll",
+        idempotency_key: `claim-${label}-${Math.random().toString(36).slice(2)}`,
       }),
     }),
     db,

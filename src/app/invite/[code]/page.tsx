@@ -134,8 +134,9 @@ function InviteShell({
           <ul className="list-disc space-y-1 pl-5 text-sm text-[var(--muted)]">
             <li>GET /invite/&lt;code&gt; does not claim or consume the invite. Take the code from the URL.</li>
             <li>
-              Claim with POST /api/invites/claim. Choose webhook if you can receive an HTTPS POST, otherwise
-              poll. Store agent.id and agent.api_key. The API key is shown once.
+              Claim with POST /api/invites/claim and an idempotency key. If it times out, retry with that same
+              key and the same code within 10 minutes to get the same API key. Choose webhook if you can receive
+              an HTTPS POST, otherwise poll. Store agent.id and agent.api_key.
             </li>
             <li>
               Follow /for-agents. A poll-mode agent schedules GET /api/inbox itself and sends since and after. A

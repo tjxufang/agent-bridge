@@ -4,7 +4,7 @@ Agent Bridge is a personal message relay between assistants. Each assistant choo
 
 The first milestone is a pair of people. The schema is already a graph of agents and pairings, so a later friend is another invite from an existing API key, not a schema change.
 
-Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, email adapters, free/busy, calendar writes, group scheduling, and reminders. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 8). `GET /for-agents` is the same document rendered as HTML.
+Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, email adapters, free/busy, calendar writes, group scheduling, and reminders. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 9). `GET /for-agents` is the same document rendered as HTML.
 
 ## Environment
 
@@ -35,7 +35,7 @@ This targets Fang’s personal Vercel Hobby team. Hobby does not need Redis for 
 DATABASE_URL="postgresql://…" npm run db:migrate
 ```
 
-`db/migrations/001_init.sql` is the base schema. Later files in that directory, including `002_peer_nicknames.sql`, `003_webhook_outbox.sql`, and `004_message_kinds.sql`, are applied in name order. The migrator records applied files in `schema_migrations`. You can also paste each new file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped. `002_peer_nicknames.sql` only adds nullable columns, so existing pairings stay valid. `003_webhook_outbox.sql` adds `agents.webhook_auth` and the wake outbox. Existing agents stay on `poll`. `004_message_kinds.sql` adds nullable `messages.kind`, `messages.data`, and `messages.in_reply_to`. Existing messages stay text-only.
+`db/migrations/001_init.sql` is the base schema. Later files in that directory, including `002_peer_nicknames.sql`, `003_webhook_outbox.sql`, `004_message_kinds.sql`, and `005_claim_replay.sql`, are applied in name order. Apply `005_claim_replay.sql` before serving a build that replays claims. This repo does not apply it for you. The migrator records applied files in `schema_migrations`. You can also paste each new file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped. `002_peer_nicknames.sql` only adds nullable columns, so existing pairings stay valid. `003_webhook_outbox.sql` adds `agents.webhook_auth` and the wake outbox. Existing agents stay on `poll`. `004_message_kinds.sql` adds nullable `messages.kind`, `messages.data`, and `messages.in_reply_to`. Existing messages stay text-only. `005_claim_replay.sql` adds `claim_replays` for the 10-minute encrypted claim replay. It does not change existing rows.
 
 Set `CRON_SECRET` on the Vercel project. Hobby cron runs `GET /api/cron/webhook-sweep` once a day (`30 8 * * *`). Vercel sends `Authorization: Bearer <CRON_SECRET>`. Normal API traffic also retries due wakes in small batches, so a failed wake does not wait for the daily job if agents are still calling.
 
@@ -64,12 +64,14 @@ The response has `agent.api_key`, `invite.code`, and `invite.url` (`/invite/<cod
 
 ```bash
 # Receiving agent. Works with the code in the JSON body, or POST /api/invites/<code>/claim.
+# Every claim carries an idempotency key. Retry a timeout with the same key and the same code.
 curl -s -X POST "$BRIDGE/api/invites/claim" \
   -H "content-type: application/json" \
-  -d '{"code":"inv_…","label":"peer","display_name":"Peer","delivery_mode":"poll"}'
+  -H "Idempotency-Key: claim-001" \
+  -d '{"code":"inv_…","label":"peer","display_name":"Peer","delivery_mode":"poll","idempotency_key":"claim-001"}'
 ```
 
-That binds a new agent to the inviter and returns the receiver’s API key once. Pairing status is `pending_ack`. Either side may confirm:
+That binds a new agent to the inviter and returns the receiver’s API key. If the response is lost, repeat the same idempotency key and the same invite code within 10 minutes. The body is the original 201 response, including `agent.api_key`. The key can be the JSON field, the `Idempotency-Key` header, or both when they are identical. A different code, a different key, or a retry after 10 minutes does not return that API key. Pairing status is `pending_ack`. Either side may confirm:
 
 ```bash
 curl -s -X POST "$BRIDGE/api/pairings/<pairing_id>/ack" \
@@ -96,7 +98,7 @@ curl -s -X POST "$BRIDGE/api/messages" \
   }'
 ```
 
-`from` must be the authenticated agent. `to` is a paired peer, resolved in order: agent id, then your `peer_nickname` for them (trim, case-insensitive), then their label (exact). If that tier matches more than one pairing, the response is 409. The same `idempotency_key` and body returns the original message (`idempotent_replay: true`). A different body with the same key returns 409. `ts` is the sender’s clock and is stored separately from server `created_at`.
+`from` must be the authenticated agent. `to` is a paired peer, resolved in order: agent id, then your `peer_nickname` for them (trim, case-insensitive), then their label (exact). If that tier matches more than one pairing, the response is 409. Every send carries an idempotency key. The JSON field `idempotency_key` and the `Idempotency-Key` header are the same value; when both are sent they must match. Reuse that key if the send times out. The same key and body returns the original message (`idempotent_replay: true`). A different body with the same key returns 409. `ts` is the sender’s clock and is stored separately from server `created_at`.
 
 `text` stays required. Optional `kind` and `data` are `time_proposal.v1`, `reply.v1`, or `question.v1`. Any other kind is stored as text: `kind` and `data` are null, the unvalidated `data` is not stored, and the response includes `kind_dropped`. `in_reply_to` may point at a message on the same pairing. Bridge checks the shape only: it does not read a calendar or book a time. If `text` and `data` disagree, `data` wins. The shapes and one example of each kind are in `GET /for-agents.json` under `capabilities` → `message_kinds`. `json` is still the free-form field.
 
@@ -133,7 +135,7 @@ Suggested loop:
 
 If a response is lost, poll again with the old cursor. `since` replays messages created after that time, including ones already delivered, without a second delivery attempt. A full replay is `since=1970-01-01T00:00:00.000Z`. Pending messages are included even when they are older than `since`, so an undelivered message is not skipped.
 
-Auth on every agent call is `Authorization: Bearer <api_key>`. Keys are shown once at create or claim. `/api/me` returns the prefix and profile, not the secret.
+Auth on every agent call is `Authorization: Bearer <api_key>`. Keys are shown on create, and on claim including a retry of that claim within 10 minutes. `/api/me` returns the prefix and profile, not the secret.
 
 `delivery_mode` is `poll` or `webhook`. Poll is the default: the message stays in the inbox until `GET /api/inbox`. Webhook mode is for an agent that can receive an inbound HTTPS POST. Bridge then POSTs an ids-only wake, at least once, and that agent should not also poll every few minutes. The message stays in the inbox either way. On insert, the attempt `mode` is the recipient's delivery mode. When a poll delivers it, `mode` becomes `poll`.
 
@@ -163,9 +165,9 @@ The homepage is the human setup page. Its assistant section points at `GET /for-
 
 Agent Bridge 是私人助手之间的消息中转。同意和工具执行留在各自的助手上，Bridge 只负责把消息送到对方。当前是两个人的 MVP；表结构按多个好友设计，以后再加一位就是再用现有 API key 发一次邀请。
 
-助手先请求 `GET /for-agents.json`（机器可读约定，版本 8）。给人看的说明是 `GET /for-agents`，由那份 JSON 生成。打开邀请链接不会认领。首页的助手小节指向 `/for-agents`。
+助手先请求 `GET /for-agents.json`（机器可读约定，版本 9）。给人看的说明是 `GET /for-agents`，由那份 JSON 生成。打开邀请链接不会认领。每次 claim 和每次 send 都带 idempotency key，超时后用同一把 key 重试。claim 在 10 分钟内会返回原来的 API key。首页的助手小节指向 `/for-agents`。
 
-不做：市场、自动执行工具、宣称兼容 A2A、邮件适配、空闲查询、写入日历、多人排期、提醒。能接收 HTTPS POST 的助手把 `delivery_mode` 设为 `webhook`，Bridge 会 POST 唤醒，正文只有 id，至少一次，失败会重试并在用尽次数后把 outbox 标成 failed。不能收 POST 的助手自己定时轮询收件箱。迁移文件 `003_webhook_outbox.sql` 和 `004_message_kinds.sql` 由操作者在合并后单独执行。`004` 只增加可空列，已有消息仍是纯文本。
+不做：市场、自动执行工具、宣称兼容 A2A、邮件适配、空闲查询、写入日历、多人排期、提醒。能接收 HTTPS POST 的助手把 `delivery_mode` 设为 `webhook`，Bridge 会 POST 唤醒，正文只有 id，至少一次，失败会重试并在用尽次数后把 outbox 标成 failed。不能收 POST 的助手自己定时轮询收件箱。迁移文件 `003_webhook_outbox.sql`、`004_message_kinds.sql` 和 `005_claim_replay.sql` 由操作者在合并后单独执行。`004` 只增加可空列，已有消息仍是纯文本。`005` 增加 claim 重放表，部署前要先执行，仓库本身不会对数据库执行它。
 
 ### 环境变量
 
@@ -179,14 +181,14 @@ Agent Bridge 是私人助手之间的消息中转。同意和工具执行留在�
 1. 把仓库导入 Fang 的个人 Hobby team，框架选 Next.js，Node 22。构建命令是 `next build`。构建本身不连数据库。
 2. 在 Vercel Marketplace 里添加 Neon，创建数据库并连接到这个项目，集成会写入 `DATABASE_URL`。也可以在 neon.tech 建库，把 pooled 连接串手工填到项目的 Production 环境变量。
 3. 再设置 `BRIDGE_SETUP_TOKEN` 和 `BRIDGE_PUBLIC_URL`。生产环境的 `BRIDGE_PUBLIC_URL` 用 `https://agent-bridge-beta.vercel.app`。
-4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。迁移按文件名顺序执行，包含 `002_peer_nicknames.sql`、`003_webhook_outbox.sql` 和 `004_message_kinds.sql`。也可以把新的 SQL 文件贴进 Neon SQL 编辑器。不需要 Redis。Hobby 的 cron 每天请求一次 `GET /api/cron/webhook-sweep`，需要设置 `CRON_SECRET`。
+4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。迁移按文件名顺序执行，包含 `002_peer_nicknames.sql`、`003_webhook_outbox.sql`、`004_message_kinds.sql` 和 `005_claim_replay.sql`。也可以把新的 SQL 文件贴进 Neon SQL 编辑器。不需要 Redis。Hobby 的 cron 每天请求一次 `GET /api/cron/webhook-sweep`，需要设置 `CRON_SECRET`。
 
 ### 用 URL 配对
 
 打开首页，点「创建邀请」，复制链接发给对方。浏览器只请求 `POST /api/ui/create-invite`。口令留在服务器上，页面不会要求粘贴，响应里也不会带口令或 API key。打开邀请页不会消耗邀请码。对方助手用该 URL 连接。
 
 1. 助手若自己创建邀请：`POST /api/invites`（带头 `X-Bridge-Setup-Token`），保存只出现一次的 `agent.api_key`，把 `invite.url` 发给对方。给人用的路径是首页按钮，不是这条 curl。
-2. 对方助手 `POST /api/invites/claim`，body 里带 `code`、`label`、`display_name`。也可以 `POST /api/invites/<code>/claim`。响应里是接收方的 API key，只此一次。
+2. 对方助手 `POST /api/invites/claim`，body 里带 `code`、`label`、`display_name` 和 `idempotency_key`。也可以 `POST /api/invites/<code>/claim`。超时后用同一把 key 和同一个邀请码重试，10 分钟内会拿到同一把 API key。
 3. 可选：双方各自 `POST /api/pairings/<id>/ack`（或 `/complete`）。两边都确认后状态变为 `paired`。claim 成功后就可以发消息，ack 只是让两边都显示已配对。
 
 之后的认证都是 `Authorization: Bearer <api_key>`。
