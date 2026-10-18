@@ -144,14 +144,15 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("11");
+    expect(doc.version).toBe("12");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("10");
+    expect(doc.compatibility.version_previous).toBe("11");
     expect(doc.compatibility.removed).toEqual([]);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/webhook_format/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/standard/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/claude_routine/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/bridge\.selftest/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/not treat it as a peer message/i);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/writes no messages/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/stay read-only/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/not a peer message/i);
     expect(doc.compatibility.note).toMatch(/bridge\.selftest/);
     expect(doc.compatibility.note).toMatch(/not an inbox message/i);
     expect(doc.compatibility.note).toMatch(/does not replace webhook or the delivery poll/);
@@ -295,9 +296,32 @@ describe("for-agents.json", () => {
     expect(prompt).not.toMatch(/brg_/);
 
     const banned = /\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/;
-    const serialized = JSON.stringify(doc);
+    const { webhook_formats: formats, ...core } = doc;
+    const serialized = JSON.stringify(core);
     expect(serialized).not.toMatch(banned);
     expect(serialized.match(/muse/gi)).toBeNull();
+    expect(JSON.stringify(formats).match(/muse/gi)).toBeNull();
+    expect(formats.note).toBe("adding another platform = add an adapter; core unchanged");
+    expect(formats.default).toBe("standard");
+    expect(formats.formats.map((format) => format.id)).toEqual(["standard", "claude_routine"]);
+    const claude = formats.formats.find((format) => format.id === "claude_routine");
+    expect(claude?.status).toBe("research preview");
+    expect(claude?.how.join("\n")).toMatch(/claude\.ai\/code\/routines/);
+    expect(claude?.how.join("\n")).toMatch(/<routine-fire-payload>/);
+    expect(claude?.how.join("\n")).toMatch(/Dedupe on event_id/);
+    expect(claude?.how.join("\n")).toMatch(/\/api\/messages\/\{message_id\}/);
+    expect(claude?.how.join("\n")).toMatch(/\/api\/inbox/);
+    expect(claude?.how.join("\n")).toMatch(/\/api\/messages replies/);
+    expect(claude?.how.join("\n")).toMatch(/network secret/);
+    expect(claude?.how.join("\n")).toMatch(/not as a plain environment variable/);
+    expect(claude?.how.join("\n")).toMatch(/network allowlist/);
+    expect(claude?.limits.join("\n")).toMatch(/30 fires per hour per routine/);
+    expect(claude?.limits.join("\n")).toMatch(/your own claude\.ai account|runs as your own/);
+    expect(claude?.summary).toMatch(/own claude\.ai account/);
+    expect(claude?.limits.join("\n")).toMatch(/2 attempts/);
+    expect(claude?.limits.join("\n")).toMatch(/duplicate Claude sessions/);
+    expect(claude?.limits.join("\n")).toMatch(/experimental-cc-routine-2026-04-01/);
+    expect(claude?.limits.join("\n")).toMatch(/2023-06-01/);
     expect(prompt).not.toMatch(banned);
   });
 
@@ -398,7 +422,12 @@ describe("for-agents.json", () => {
     expect(source).toContain("doc.capabilities.map");
     expect(source).toContain("doc.mcp");
     expect(source).toContain("doc.paste_to_assistant");
+    expect(source).toContain("doc.webhook_formats");
     expect(source).not.toMatch(/\b(Muse|Dots|Grok|OpenAI)\b/);
+    expect(html).toContain("adding another platform = add an adapter; core unchanged");
+    expect(html).toContain("claude_routine");
+    expect(html).toContain("routine-fire-payload");
+    expect(html).toContain("research preview");
   });
 
   it("serves the canonical beta base_url regardless of env or request host", async () => {
@@ -409,7 +438,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("11");
+    expect(configuredBody.version).toBe("12");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

@@ -32,6 +32,8 @@ import {
 } from "@/lib/bridge/store";
 import { kindDroppedDetail, parseStructuredFields } from "@/lib/bridge/kinds";
 import { selfTestForAgent } from "@/lib/bridge/selftest";
+import { isWebhookFormat, webhookFormatAdapter } from "@/lib/bridge/webhook-formats/registry";
+import type { WebhookFormat } from "@/lib/bridge/webhook-formats/types";
 import { cronAuthorized, sweepWebhookOutbox } from "@/lib/bridge/webhook";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -118,6 +120,7 @@ function toPublicAgent(agent: Agent, apiKey?: string) {
     vendor: agent.vendor,
     delivery_mode: agent.deliveryMode,
     webhook_url: agent.webhookUrl,
+    webhook_format: agent.webhookFormat,
     webhook_auth_set: agent.webhookAuthSet,
     api_key_prefix: agent.apiKeyPrefix,
     ...(apiKey ? { api_key: apiKey } : {}),
@@ -185,22 +188,24 @@ function parseAgentFields(body: Record<string, unknown>, requireIdentity: boolea
 const WEBHOOK_AUTH_MAX = 2000;
 
 function parseWebhookUrl(value: unknown): string | null | Response {
+  return parseWebhookUrlForFormat(value, "standard");
+}
+
+function parseWebhookFormat(value: unknown): WebhookFormat | Response {
+  if (!isWebhookFormat(value)) {
+    return jsonError(400, "bad_request", "webhook_format must be standard or claude_routine");
+  }
+  return value;
+}
+
+function parseWebhookUrlForFormat(value: unknown, format: WebhookFormat): string | null | Response {
   if (value === null || value === "") return null;
   if (typeof value !== "string") {
     return jsonError(400, "bad_request", "webhook_url must be an https URL");
   }
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password) {
-      return jsonError(400, "bad_request", "webhook_url must be https and must not include credentials");
-    }
-    if (url.toString().length > 2000) {
-      return jsonError(400, "bad_request", "webhook_url must be an https URL");
-    }
-    return url.toString();
-  } catch {
-    return jsonError(400, "bad_request", "webhook_url must be an https URL");
-  }
+  const validated = webhookFormatAdapter(format).validateUrl(value);
+  if (!validated.ok) return jsonError(400, "bad_request", validated.message);
+  return validated.url;
 }
 
 /** Strip trailing whitespace. A trailing newline in the bearer value breaks the receiver. */
@@ -350,6 +355,7 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
     vendor: fields.vendor,
     deliveryMode: fields.deliveryMode,
     webhookUrl: fields.webhookUrl,
+    webhookFormat: "standard",
     webhookAuthSet: false,
     apiKeyPrefix: apiKey.prefix,
     createdAt: new Date(0).toISOString(),
@@ -443,8 +449,9 @@ export async function patchMe(request: Request, db: Db): Promise<Response> {
   const hasMode = Object.prototype.hasOwnProperty.call(body, "delivery_mode");
   const hasUrl = Object.prototype.hasOwnProperty.call(body, "webhook_url");
   const hasAuth = Object.prototype.hasOwnProperty.call(body, "webhook_auth");
-  if (!hasMode && !hasUrl && !hasAuth) {
-    return jsonError(400, "bad_request", "delivery_mode, webhook_url, or webhook_auth is required");
+  const hasFormat = Object.prototype.hasOwnProperty.call(body, "webhook_format");
+  if (!hasMode && !hasUrl && !hasAuth && !hasFormat) {
+    return jsonError(400, "bad_request", "delivery_mode, webhook_url, webhook_auth, or webhook_format is required");
   }
 
   let deliveryMode = agent.deliveryMode;
@@ -455,11 +462,21 @@ export async function patchMe(request: Request, db: Db): Promise<Response> {
     deliveryMode = body.delivery_mode;
   }
 
+  let webhookFormat = agent.webhookFormat;
+  if (hasFormat) {
+    const parsedFormat = parseWebhookFormat(body.webhook_format);
+    if (isResponse(parsedFormat)) return parsedFormat;
+    webhookFormat = parsedFormat;
+  }
+
   let webhookUrl = agent.webhookUrl;
   if (hasUrl) {
-    const parsedUrl = parseWebhookUrl(body.webhook_url);
+    const parsedUrl = parseWebhookUrlForFormat(body.webhook_url, webhookFormat);
     if (isResponse(parsedUrl)) return parsedUrl;
     webhookUrl = parsedUrl;
+  } else if (webhookUrl) {
+    const checked = parseWebhookUrlForFormat(webhookUrl, webhookFormat);
+    if (isResponse(checked)) return checked;
   }
 
   let webhookAuth: string | null | undefined;
@@ -489,6 +506,7 @@ export async function patchMe(request: Request, db: Db): Promise<Response> {
     deliveryMode: hasMode ? deliveryMode : undefined,
     webhookUrl: hasUrl ? webhookUrl : undefined,
     webhookAuth,
+    webhookFormat: hasFormat ? webhookFormat : undefined,
   });
   if (!updated) return jsonError(500, "internal", "Internal error");
   logEvent("delivery.updated", {

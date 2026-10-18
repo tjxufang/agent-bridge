@@ -1,4 +1,6 @@
 import type { Db, Row } from "@/lib/db";
+import { webhookFormatAdapter, webhookFormatOrStandard } from "@/lib/bridge/webhook-formats/registry";
+import type { WebhookFormat } from "@/lib/bridge/webhook-formats/types";
 
 export type DeliveryMode = "poll" | "webhook";
 export type PairingStatus = "pending_ack" | "paired" | "revoked";
@@ -12,6 +14,8 @@ export type Agent = {
   vendor: string | null;
   deliveryMode: DeliveryMode;
   webhookUrl: string | null;
+  /** Wake body format. standard matches the original ids-only POST. */
+  webhookFormat: WebhookFormat;
   /** True when a bearer key is stored. The key itself is never loaded here. */
   webhookAuthSet: boolean;
   apiKeyPrefix: string;
@@ -126,6 +130,7 @@ function mapAgent(row: Row): Agent {
     vendor: row.vendor == null ? null : asString(row.vendor),
     deliveryMode: asMode(row.delivery_mode),
     webhookUrl: row.webhook_url == null ? null : asString(row.webhook_url),
+    webhookFormat: webhookFormatOrStandard(row.webhook_format),
     webhookAuthSet: asBool(row.webhook_auth_set),
     apiKeyPrefix: asString(row.api_key_prefix),
     createdAt: asIso(row.created_at) ?? new Date(0).toISOString(),
@@ -133,7 +138,7 @@ function mapAgent(row: Row): Agent {
 }
 
 const AGENT_COLUMNS = `
-  a.id, a.user_id, a.label, a.vendor, a.delivery_mode, a.webhook_url,
+  a.id, a.user_id, a.label, a.vendor, a.delivery_mode, a.webhook_url, a.webhook_format,
   (a.webhook_auth IS NOT NULL) AS webhook_auth_set,
   a.api_key_prefix, a.created_at, u.display_name
 `;
@@ -220,6 +225,7 @@ export async function updateAgentDelivery(
     deliveryMode?: DeliveryMode;
     webhookUrl?: string | null;
     webhookAuth?: string | null;
+    webhookFormat?: WebhookFormat;
   },
 ): Promise<Agent | null> {
   const sets: string[] = [];
@@ -235,6 +241,10 @@ export async function updateAgentDelivery(
   if (patch.webhookAuth !== undefined) {
     params.push(patch.webhookAuth);
     sets.push(`webhook_auth = $${params.length}`);
+  }
+  if (patch.webhookFormat !== undefined) {
+    params.push(patch.webhookFormat);
+    sets.push(`webhook_format = $${params.length}`);
   }
   if (sets.length === 0) return findAgentById(db, agentId);
   await db.query(`UPDATE agents SET ${sets.join(", ")} WHERE id = $1`, params);
@@ -810,14 +820,20 @@ export async function lastInboxPollAt(db: Db, agentId: string): Promise<string |
   return asIso(rows[0]?.last_inbox_poll_at);
 }
 
+export type LoadedWebhookTarget = {
+  url: string;
+  auth: string;
+  format: WebhookFormat;
+};
+
 export type WebhookTargetResult =
-  | { ok: true; target: { url: string; auth: string } }
+  | { ok: true; target: LoadedWebhookTarget }
   | { ok: false; error: "webhook_url must be https" | "webhook not configured" };
 
-/** Receiver URL and bearer secret for a webhook-mode agent. Never log the result. */
+/** Receiver URL, format, and bearer secret for a webhook-mode agent. Never log the result. */
 export async function loadWebhookTarget(db: Db, agentId: string): Promise<WebhookTargetResult> {
   const rows = await db.query(
-    `SELECT delivery_mode, webhook_url, webhook_auth FROM agents WHERE id = $1`,
+    `SELECT delivery_mode, webhook_url, webhook_auth, webhook_format FROM agents WHERE id = $1`,
     [agentId],
   );
   const row = rows[0];
@@ -835,7 +851,10 @@ export async function loadWebhookTarget(db: Db, agentId: string): Promise<Webhoo
   }
   if (parsed.username || parsed.password) return { ok: false, error: "webhook not configured" };
   if (parsed.protocol !== "https:") return { ok: false, error: "webhook_url must be https" };
-  return { ok: true, target: { url: parsed.toString(), auth: key } };
+  const format = webhookFormatOrStandard(row.webhook_format);
+  const validated = webhookFormatAdapter(format).validateUrl(parsed.toString());
+  if (!validated.ok) return { ok: false, error: "webhook not configured" };
+  return { ok: true, target: { url: validated.url, auth: key, format } };
 }
 
 export async function admitSelfTest(

@@ -1,6 +1,7 @@
 import type { Agent } from "@/lib/bridge/store";
 import { admitSelfTest, lastInboxPollAt, loadWebhookTarget } from "@/lib/bridge/store";
-import { webhookAuthorizationValue } from "@/lib/bridge/webhook";
+import { webhookFormatAdapter } from "@/lib/bridge/webhook-formats/registry";
+import type { WebhookDelivery } from "@/lib/bridge/webhook-formats/types";
 import type { Db } from "@/lib/db";
 import { json } from "@/lib/http";
 import { logEvent } from "@/lib/log";
@@ -64,19 +65,15 @@ function latencySince(started: number): number {
 }
 
 async function postOnce(
-  target: { url: string; auth: string },
-  body: string,
+  delivery: WebhookDelivery,
 ): Promise<{ ok: boolean; status: number | null; latencyMs: number; error: string | null }> {
   const started = performance.now();
   try {
-    const response = await fetch(target.url, {
+    const response = await fetch(delivery.url, {
       method: "POST",
       redirect: "manual",
-      headers: {
-        authorization: webhookAuthorizationValue(target.auth),
-        "content-type": "application/json",
-      },
-      body,
+      headers: delivery.headers,
+      body: delivery.body,
       signal: AbortSignal.timeout(SELFTEST_TIMEOUT_MS),
     });
     await response.body?.cancel().catch(() => undefined);
@@ -115,13 +112,16 @@ async function probeWebhook(db: Db, agent: Agent): Promise<WebhookSelfTestReport
 
   const eventId = crypto.randomUUID();
   const occurredAt = new Date().toISOString();
-  const body = JSON.stringify({
-    type: "bridge.selftest",
-    event_id: eventId,
-    agent_id: agent.id,
-    occurred_at: occurredAt,
-  });
-  const result = await postOnce(target.target, body);
+  const delivery = webhookFormatAdapter(target.target.format).build(
+    {
+      type: "bridge.selftest",
+      event_id: eventId,
+      agent_id: agent.id,
+      occurred_at: occurredAt,
+    },
+    target.target,
+  );
+  const result = await postOnce(delivery);
   logEvent("selftest.webhook", {
     agent_id: agent.id,
     event_id: eventId,

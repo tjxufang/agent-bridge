@@ -1,11 +1,14 @@
 import { after } from "next/server";
+import { loadWebhookTarget, type LoadedWebhookTarget } from "@/lib/bridge/store";
+import { webhookFormatAdapter } from "@/lib/bridge/webhook-formats/registry";
+import type { WebhookDelivery } from "@/lib/bridge/webhook-formats/types";
 import type { Db } from "@/lib/db";
 import { logEvent } from "@/lib/log";
 import { secretsEqual } from "@/lib/secrets";
 
-const MAX_ATTEMPTS = 8;
+export { webhookAuthorizationValue } from "@/lib/bridge/webhook-auth";
+
 const FETCH_TIMEOUT_MS = 1500;
-const FIRST_TRIES = 3;
 const DEFAULT_BACKOFF_MS = [200, 500];
 const RETRY_DELAY_SECONDS = [30, 30, 30, 120, 600, 3600, 21600];
 
@@ -25,16 +28,6 @@ type Claimed = {
   occurredAt: unknown;
   attemptCount: number;
 };
-
-type Target = {
-  url: string;
-  auth: string;
-};
-
-/** Bearer value for the outbound wake. Trailing whitespace breaks the receiver, so it is removed. */
-export function webhookAuthorizationValue(secret: string): string {
-  return `Bearer ${secret.replace(/\s+$/g, "")}`;
-}
 
 export function cronAuthorized(request: Request): boolean {
   const expected = (process.env.CRON_SECRET ?? "").replace(/\s+$/g, "");
@@ -69,29 +62,6 @@ function retryDelaySeconds(attemptCount: number): number {
   return RETRY_DELAY_SECONDS[index] ?? 21600;
 }
 
-function eventBody(row: Claimed): string {
-  return JSON.stringify({
-    type: row.eventType,
-    event_id: row.id,
-    message_id: row.messageId,
-    pairing_id: row.pairingId,
-    occurred_at: iso(row.occurredAt),
-  });
-}
-
-function usableTarget(mode: unknown, url: unknown, auth: unknown): Target | null {
-  if (mode !== "webhook" || typeof url !== "string" || typeof auth !== "string") return null;
-  const key = auth.replace(/\s+$/g, "");
-  if (!key || /[\u0000-\u001F\u007F]/.test(key)) return null;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
-    return { url: parsed.toString(), auth: key };
-  } catch {
-    return null;
-  }
-}
-
 async function claimOne(db: Db): Promise<Claimed | null> {
   const rows = await db.query(
     `WITH due AS (
@@ -123,26 +93,19 @@ async function claimOne(db: Db): Promise<Claimed | null> {
   };
 }
 
-async function loadTarget(db: Db, agentId: string): Promise<Target | null> {
-  const rows = await db.query(
-    `SELECT delivery_mode, webhook_url, webhook_auth FROM agents WHERE id = $1`,
-    [agentId],
-  );
-  const row = rows[0];
-  if (!row) return null;
-  return usableTarget(row.delivery_mode, row.webhook_url, row.webhook_auth);
+async function loadTarget(db: Db, agentId: string): Promise<LoadedWebhookTarget | null> {
+  const loaded = await loadWebhookTarget(db, agentId);
+  if (!loaded.ok) return null;
+  return loaded.target;
 }
 
-async function postOnce(target: Target, body: string): Promise<{ ok: true } | { ok: false; error: string }> {
+async function postOnce(delivery: WebhookDelivery): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const response = await fetch(target.url, {
+    const response = await fetch(delivery.url, {
       method: "POST",
       redirect: "manual",
-      headers: {
-        authorization: webhookAuthorizationValue(target.auth),
-        "content-type": "application/json",
-      },
-      body,
+      headers: delivery.headers,
+      body: delivery.body,
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     await response.body?.cancel().catch(() => undefined);
@@ -193,8 +156,19 @@ async function deliverClaimed(
     return { status: "failed", httpCalls: 0, attemptCount: row.attemptCount };
   }
 
-  const tries = row.attemptCount === 1 ? Math.min(FIRST_TRIES, options.budget) : Math.min(1, options.budget);
-  const body = eventBody(row);
+  const adapter = webhookFormatAdapter(target.format);
+  const tries = row.attemptCount === 1 ? Math.min(adapter.firstTries, options.budget) : Math.min(1, options.budget);
+  const delivery = adapter.build(
+    {
+      type: row.eventType,
+      event_id: row.id,
+      message_id: row.messageId,
+      pairing_id: row.pairingId,
+      agent_id: row.agentId,
+      occurred_at: iso(row.occurredAt),
+    },
+    target,
+  );
   let attempts = row.attemptCount;
   let lastError = "network error";
   let httpCalls = 0;
@@ -202,21 +176,21 @@ async function deliverClaimed(
 
   for (let i = 0; i < tries; i++) {
     if (i > 0) {
-      if (attempts >= MAX_ATTEMPTS) break;
+      if (attempts >= adapter.maxAttempts) break;
       attempts += 1;
       await sleep(options.backoffMs[i - 1] ?? 500);
     }
     httpCalls += 1;
-    const result = await postOnce(target, body);
+    const result = await postOnce(delivery);
     if (result.ok) {
       delivered = true;
       break;
     }
     lastError = result.error;
-    if (attempts >= MAX_ATTEMPTS) break;
+    if (attempts >= adapter.maxAttempts) break;
   }
 
-  const status = delivered ? "delivered" : attempts >= MAX_ATTEMPTS ? "failed" : "pending";
+  const status = delivered ? "delivered" : attempts >= adapter.maxAttempts ? "failed" : "pending";
   await finish(db, row.id, {
     status,
     attemptCount: attempts,
