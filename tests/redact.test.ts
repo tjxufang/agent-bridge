@@ -11,6 +11,7 @@ describe("redact", () => {
       nested: { authorization: "Bearer brg_other", note: "keep" },
       database_url: "postgresql://user:pass@localhost/db",
       text: "private message",
+      idempotency_key: "claim.timeout/1",
     });
     const encoded = JSON.stringify(safe);
     expect(encoded).not.toContain("brg_supersecretvalue");
@@ -18,6 +19,7 @@ describe("redact", () => {
     expect(encoded).not.toContain("Bearer");
     expect(encoded).not.toContain("postgresql://");
     expect(encoded).not.toContain("private message");
+    expect(encoded).not.toContain("claim.timeout/1");
     expect(encoded).toContain("agent-1");
     expect(encoded).toContain("keep");
   });

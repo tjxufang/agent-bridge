@@ -58,7 +58,14 @@ async function claim(code: string, label: string) {
     request("/api/invites/claim", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code, label, display_name: label, vendor: "peer", delivery_mode: "poll" }),
+      body: JSON.stringify({
+        code,
+        label,
+        display_name: label,
+        vendor: "peer",
+        delivery_mode: "poll",
+        idempotency_key: `claim-${label}-${Math.random().toString(36).slice(2)}`,
+      }),
     }),
     db,
   );

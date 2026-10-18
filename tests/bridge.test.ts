@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CLAIM_REPLAY_WINDOW_MINUTES, openClaimReplay } from "@/lib/claim-replay";
 import { sha256 } from "@/lib/secrets";
 import {
   getInbox,
@@ -90,6 +92,7 @@ async function claim(code: string, label: string, extra: Json = {}) {
         display_name: label,
         vendor: "muse",
         delivery_mode: "poll",
+        idempotency_key: `claim-${label}-${Math.random().toString(36).slice(2)}`,
         ...extra,
       }),
     }),
@@ -393,5 +396,205 @@ describe("messages and inbox", () => {
     expect(logged).not.toContain(fang.code);
     expect(logged).not.toContain("https://muse.example/hook");
     expect(logged).not.toContain("ping");
+  });
+
+  it("accepts Idempotency-Key as an alias for idempotency_key", async () => {
+    const fang = await bootstrap();
+    const claimed = await claim(fang.code, "muse");
+    const museId = String((claimed.body.agent as Json).id);
+
+    const headers = auth(fang.apiKey) as Record<string, string>;
+    const sent = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: { ...headers, "Idempotency-Key": "hdr-1" },
+        body: JSON.stringify({ from: fang.agentId, to: museId, text: "hello from header" }),
+      }),
+      db,
+    );
+    expect(sent.status).toBe(201);
+    const sentBody = await bodyOf(sent);
+    expect(sentBody.idempotent_replay).toBe(false);
+
+    const both = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: { ...headers, "Idempotency-Key": "hdr-1" },
+        body: JSON.stringify({
+          from: fang.agentId,
+          to: museId,
+          text: "hello from header",
+          idempotency_key: "hdr-1",
+        }),
+      }),
+      db,
+    );
+    expect(both.status).toBe(200);
+    const bothBody = await bodyOf(both);
+    expect(bothBody.idempotent_replay).toBe(true);
+    expect((bothBody.message as Json).id).toBe((sentBody.message as Json).id);
+
+    const mismatch = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: { ...headers, "Idempotency-Key": "hdr-1" },
+        body: JSON.stringify({
+          from: fang.agentId,
+          to: museId,
+          text: "hello from header",
+          idempotency_key: "other-key",
+        }),
+      }),
+      db,
+    );
+    expect(mismatch.status).toBe(400);
+    expect((await bodyOf(mismatch)).error).toMatchObject({
+      code: "bad_request",
+      message: "Idempotency-Key header does not match idempotency_key",
+    });
+
+    const rows = await db.query<{ count: number | string }>(`SELECT count(*)::int AS count FROM messages`);
+    expect(Number(rows[0]?.count)).toBe(1);
+  });
+});
+
+describe("claim idempotency", () => {
+  const KEY = "claim.timeout/1";
+
+  async function claimText(
+    code: string,
+    label: string,
+    options: { key?: string; header?: string; omitKey?: boolean } = {},
+  ) {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (options.header) headers["Idempotency-Key"] = options.header;
+    const payload: Json = {
+      code,
+      label,
+      display_name: label,
+      vendor: "muse",
+      delivery_mode: "poll",
+    };
+    if (!options.omitKey && options.key !== undefined) payload.idempotency_key = options.key;
+    const response = await postClaim(
+      request("/api/invites/claim", { method: "POST", headers, body: JSON.stringify(payload) }),
+      db,
+    );
+    const text = await response.text();
+    return { response, text, body: JSON.parse(text) as Json };
+  }
+
+  async function secondCode(apiKey: string) {
+    const response = await postInvite(
+      request("/api/invites", {
+        method: "POST",
+        headers: auth(apiKey),
+        body: JSON.stringify({ expires_in_hours: 24 }),
+      }),
+      db,
+    );
+    expect(response.status).toBe(201);
+    return String(((await bodyOf(response)).invite as Json).code);
+  }
+
+  it("replays a timed-out claim inside the window, then rejects a late or mismatched retry", async () => {
+    const migration = readFileSync("db/migrations/005_claim_replay.sql", "utf8");
+    expect(migration).toContain(`interval '${CLAIM_REPLAY_WINDOW_MINUTES} minutes'`);
+
+    const fang = await bootstrap();
+    const otherCode = await secondCode(fang.apiKey);
+
+    const missingKey = await claimText(otherCode, "cam", { omitKey: true });
+    expect(missingKey.response.status).toBe(400);
+
+    const headerMismatch = await claimText(otherCode, "cam", { key: "one", header: "two" });
+    expect(headerMismatch.response.status).toBe(400);
+    expect(headerMismatch.body.error).toMatchObject({
+      code: "bad_request",
+      message: "Idempotency-Key header does not match idempotency_key",
+    });
+
+    const first = await claimText(fang.code, "muse", { key: KEY });
+    expect(first.response.status).toBe(201);
+    const firstAgent = first.body.agent as Json;
+    const apiKey = String(firstAgent.api_key);
+    expect(apiKey.startsWith("brg_")).toBe(true);
+
+    const retry = await postClaim(
+      request(`/api/invites/${encodeURIComponent(fang.code)}/claim`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "Idempotency-Key": KEY },
+        body: JSON.stringify({
+          label: "someone-else",
+          display_name: "Someone Else",
+          vendor: "muse",
+          delivery_mode: "webhook",
+          webhook_url: "https://example.test/hook",
+        }),
+      }),
+      db,
+      fang.code,
+    );
+    const retryText = await retry.text();
+    expect(retry.status).toBe(201);
+    expect(retryText).toBe(first.text);
+    expect(retry.headers.get("content-type")).toBe(first.response.headers.get("content-type"));
+    const retryBody = JSON.parse(retryText) as Json;
+    expect((retryBody.agent as Json).id).toBe(firstAgent.id);
+    expect((retryBody.agent as Json).api_key).toBe(apiKey);
+    const me = await getMe(request("/api/me", { headers: auth(apiKey) }), db);
+    expect(me.status).toBe(200);
+    expect(((await bodyOf(me)).agent as Json).id).toBe(firstAgent.id);
+
+    const agents = await db.query<{ count: number | string }>(`SELECT count(*)::int AS count FROM agents`);
+    expect(Number(agents[0]?.count)).toBe(2);
+
+    const stored = await db.query<{
+      idempotency_key_hash: string;
+      ciphertext: string;
+      nonce: string;
+      code_hash: string;
+    }>(`SELECT idempotency_key_hash, ciphertext, nonce, code_hash FROM claim_replays`);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.idempotency_key_hash).toBe(sha256(KEY));
+    expect(stored[0]?.code_hash).toBe(sha256(fang.code));
+    expect(JSON.stringify(stored)).not.toContain(KEY);
+    expect(JSON.stringify(stored)).not.toContain(apiKey);
+    expect(openClaimReplay(String(stored[0]?.nonce), String(stored[0]?.ciphertext), KEY, sha256(fang.code))).toBe(
+      first.text,
+    );
+    expect(logs.join("\n")).not.toContain(KEY);
+    expect(logs.join("\n")).not.toContain(apiKey);
+
+    const otherKey = await claimText(fang.code, "muse", { key: "different-key" });
+    expect(otherKey.response.status).toBe(409);
+    expect(otherKey.text).not.toContain(apiKey);
+
+    const mismatched = await claimText(otherCode, "cam", { key: KEY });
+    expect(mismatched.response.status).toBe(409);
+    expect(mismatched.body.error).toMatchObject({
+      code: "conflict",
+      message: "idempotency_key was already used for a different invite code",
+    });
+    expect(mismatched.text).not.toContain(apiKey);
+    const otherInvite = await db.query<{ claimed_at: string | null }>(
+      `SELECT claimed_at FROM invites WHERE code_hash = $1`,
+      [sha256(otherCode)],
+    );
+    expect(otherInvite[0]?.claimed_at ?? null).toBeNull();
+
+    await db.query(`UPDATE claim_replays SET expires_at = now() - interval '1 minute'`);
+    const late = await claimText(fang.code, "muse", { key: KEY });
+    expect(late.response.status).toBe(409);
+    expect(late.body.error).toMatchObject({ code: "conflict", message: "Invite has already been claimed" });
+    expect(late.text).not.toContain(apiKey);
+    const left = await db.query(`SELECT idempotency_key_hash FROM claim_replays`);
+    expect(left).toHaveLength(0);
+
+    const reused = await claimText(otherCode, "cam", { key: KEY });
+    expect(reused.response.status).toBe(201);
+    expect((reused.body.agent as Json).id).not.toBe(firstAgent.id);
+    expect((reused.body.agent as Json).api_key).not.toBe(apiKey);
+    expect(logs.join("\n")).not.toContain(KEY);
   });
 });

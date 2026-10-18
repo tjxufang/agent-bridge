@@ -1,5 +1,10 @@
 export function json(status: number, body: unknown, headers?: HeadersInit): Response {
-  return new Response(JSON.stringify(body), {
+  return jsonBody(status, JSON.stringify(body), headers);
+}
+
+/** Send JSON that was already serialized, so a replay can match the first body byte for byte. */
+export function jsonBody(status: number, body: string, headers?: HeadersInit): Response {
+  return new Response(body, {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",

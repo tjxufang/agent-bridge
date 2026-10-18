@@ -1,5 +1,5 @@
 const SENSITIVE_KEY =
-  /(^|_)(api_?key|authorization|token|secret|password|database_url|webhook|code|text|body|payload)($|_)|bearer/i;
+  /(^|_)(api_?key|authorization|token|secret|password|database_url|webhook|code|text|body|payload|idempotency_?key)($|_)|bearer/i;
 
 const SENSITIVE_VALUE =
   /brg_[A-Za-z0-9_-]+|inv_[A-Za-z0-9_-]+|postgres(?:ql)?:\/\/\S+|Bearer\s+\S+/gi;
