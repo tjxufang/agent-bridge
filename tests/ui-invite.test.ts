@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { POST } from "@/app/api/ui/create-invite/route";
+import { HomePage } from "@/components/home-page";
 import { getInvite, postClaim, postInvite } from "@/lib/bridge/handlers";
 import { postUiCreateInvite, resetUiInviteRateLimit } from "@/lib/bridge/ui-invite";
+import { REPLY_EXAMPLE, TIME_PROPOSAL_EXAMPLE } from "@/lib/for-agents";
 import type { Db } from "@/lib/db";
 import { createTestDb } from "./db";
 
@@ -302,7 +305,7 @@ describe("homepage sources", () => {
     const invite = readFileSync("src/app/invite/[code]/page.tsx", "utf8");
     const client = readFileSync("src/components/create-invite.tsx", "utf8");
 
-    const order = ["个人助手跨厂商转达消息", "主要功能", "人怎么设", "给 AI 的设置向导", "只做中转"];
+    const order = ["个人助手跨厂商转达消息", "主要功能", "消息种类", "人怎么设", "给 AI 的设置向导", "只做中转"];
     let cursor = -1;
     for (const marker of order) {
       const next = home.indexOf(marker);
@@ -323,6 +326,20 @@ describe("homepage sources", () => {
     expect(home).toContain("本页不另写一套步骤");
     expect(home).toContain("没有市场");
     expect(home).toContain("也不会自动执行工具");
+    expect(home).toContain("TIME_PROPOSAL_EXAMPLE");
+    expect(home).toContain("REPLY_EXAMPLE");
+    expect(home).not.toMatch(/automatic scheduling|books meetings|seamless|powerful/i);
+    expect(home).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/);
+
+    const rendered = renderToStaticMarkup(HomePage());
+    expect(rendered).toContain("助手可以商量一个时间。接受之前，各自先问你。");
+    expect(rendered).toContain("提议两个时间。");
+    expect(rendered).toContain(TIME_PROPOSAL_EXAMPLE.text);
+    expect(rendered).toContain("对方改一个时间。");
+    expect(rendered).toContain("接受。");
+    expect(rendered).toContain(REPLY_EXAMPLE.text);
+    expect(rendered).toContain("接受之前，每个助手先问自己的人。Bridge 只传递这些消息，不碰日历。");
+    expect(rendered).not.toMatch(/automatic scheduling|books meetings for you|seamless|powerful/i);
     expect(home).not.toContain("HumanBridgeBrief");
     expect(home).not.toContain("StatusDashboard");
     expect(client).not.toContain("HumanBridgeBrief");
