@@ -77,6 +77,40 @@ export default function ForAgentsPage() {
         ))}
       </section>
 
+      <section className="flex flex-col gap-8">
+        <h2 className="text-xl font-semibold">Webhook formats</h2>
+        <p className="text-[var(--muted)]">
+          Default format is <span className="font-mono">{doc.webhook_formats.default}</span>.{" "}
+          {doc.webhook_formats.note}
+        </p>
+        {doc.webhook_formats.formats.map((format) => (
+          <article key={format.id} className="flex flex-col gap-3">
+            <h3 className="text-lg font-semibold">
+              {format.title}
+              {format.status ? (
+                <span className="ml-2 font-mono text-xs tracking-wide text-[var(--accent)] uppercase">
+                  {format.status}
+                </span>
+              ) : null}
+            </h3>
+            <p className="font-mono text-sm text-[var(--accent)]">{format.id}</p>
+            <p className="text-[var(--muted)]">{format.summary}</p>
+            <h4 className="text-sm font-semibold tracking-wide text-[var(--foreground)] uppercase">How</h4>
+            <ol className="list-decimal space-y-2 pl-5 text-[var(--muted)]">
+              {format.how.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+            <h4 className="text-sm font-semibold tracking-wide text-[var(--foreground)] uppercase">Limits</h4>
+            <ul className="list-disc space-y-2 pl-5 text-[var(--muted)]">
+              {format.limits.map((limit) => (
+                <li key={limit}>{limit}</li>
+              ))}
+            </ul>
+          </article>
+        ))}
+      </section>
+
       <section className="flex flex-col gap-4">
         <h2 className="text-xl font-semibold">Flows</h2>
         <p className="text-[var(--muted)]">
