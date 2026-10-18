@@ -1,4 +1,4 @@
-export const FOR_AGENTS_VERSION = "9";
+export const FOR_AGENTS_VERSION = "10";
 
 /**
  * Wake retry numbers copied from src/lib/bridge/webhook.ts.
@@ -58,6 +58,41 @@ export type AgentDecision = {
   detail: string;
 };
 
+/** Experimental read-only MCP. `limits` is what the route actually does. */
+export type ForAgentsMcpTool = {
+  name: "get_message" | "read_inbox";
+  title: string;
+  read_only: true;
+  consumes: false;
+  cursored?: true;
+  summary: string;
+  arguments: ForAgentsField[];
+};
+
+export type ForAgentsMcp = {
+  status: "experimental";
+  access: "read-only";
+  /** serverInfo.version from src/lib/bridge/mcp.ts. */
+  version: string;
+  server_name: "agent-bridge";
+  transport: "streamable-http";
+  method: "POST";
+  path: "/api/mcp";
+  session: false;
+  /** Bold line. The asterisks are the emphasis; do not paraphrase. */
+  meaning: string;
+  summary: string;
+  required_headers: ForAgentsHeader[];
+  how: string[];
+  tools: ForAgentsMcpTool[];
+  response: {
+    content_type: "text/event-stream";
+    read: string;
+  };
+  limits: string[];
+  example: { label: "example"; name: string; value: unknown };
+};
+
 /** One implemented capability. `how` is use. `limits` is what the code actually does. */
 export type AgentCapability = {
   id: "webhook" | "poll" | "pairing_confirmation" | "peer_nicknames" | "delivery_status" | "message_kinds";
@@ -75,9 +110,9 @@ export type ForAgentsDocument = {
   intro_zh: string;
   base_url: string;
   human_path: "/for-agents";
-  /** Version 9 contract changes. Flow names are unchanged. */
+  /** Version 10 contract changes. Flow names are unchanged. */
   compatibility: {
-    version_previous: "8";
+    version_previous: "9";
     removed: string[];
     changed: string[];
     kept: string[];
@@ -98,6 +133,7 @@ export type ForAgentsDocument = {
   decisions_intro: string;
   decisions: AgentDecision[];
   capabilities: AgentCapability[];
+  mcp: ForAgentsMcp;
   flows: {
     invite_create: ForAgentsFlow;
     claim_from_url: ForAgentsFlow;
@@ -326,7 +362,7 @@ function decisions(): AgentDecision[] {
   ];
 }
 
-const TIME_PROPOSAL_EXAMPLE = {
+export const TIME_PROPOSAL_EXAMPLE = {
   from: "your-agent-id",
   to: "peer-agent-id",
   text: "Dinner Wednesday or Thursday at 7pm, 90 minutes, at home. Times are America/Toronto.",
@@ -346,7 +382,7 @@ const TIME_PROPOSAL_EXAMPLE = {
   idempotency_key: "proposal-1",
 };
 
-const REPLY_EXAMPLE = {
+export const REPLY_EXAMPLE = {
   from: "your-agent-id",
   to: "peer-agent-id",
   text: "Thursday at 7pm works.",
@@ -532,6 +568,107 @@ function capabilities(base: string): AgentCapability[] {
   ];
 }
 
+const MCP_MEANING =
+  "**read_inbox does not replace webhook or the delivery poll; if it is your only reader, the sender never sees delivered.**";
+
+function mcpContract(base: string): ForAgentsMcp {
+  return {
+    status: "experimental",
+    access: "read-only",
+    version: "0.1.0",
+    server_name: "agent-bridge",
+    transport: "streamable-http",
+    method: "POST",
+    path: "/api/mcp",
+    session: false,
+    meaning: MCP_MEANING,
+    summary:
+      "Experimental, read-only, and versioned. POST /api/mcp is stateless Streamable HTTP. Auth is Bearer <api_key>. The tools are get_message and read_inbox. read_inbox is cursored and non-consuming.",
+    required_headers: [
+      bearerHeader("The same API key as the REST API. There is no other auth on this route."),
+      {
+        name: "Accept",
+        value: "application/json, text/event-stream",
+        required: true,
+        when: "Both media types are required on POST. If either is missing, the response is 406.",
+      },
+      {
+        name: "Content-Type",
+        value: "application/json",
+        required: true,
+        when: "Required on POST. Any other media type is 415.",
+      },
+    ],
+    how: [
+      `POST ${base}/api/mcp. Send Authorization: Bearer <api_key>, Accept: application/json, text/event-stream, and Content-Type: application/json. The body is one JSON-RPC 2.0 object. Stateless: no session id is issued, and tools/call does not require a prior initialize.`,
+      "To see the tools, method is tools/list. To call one, method is tools/call, params.name is get_message or read_inbox, and params.arguments is the object below. get_message requires id. read_inbox takes optional since, after, and limit.",
+      "The success response is text/event-stream. The JSON-RPC object is on a data line. For tools/call, result.content[0].text is a JSON string. read_inbox that JSON has messages, next_since, next_after, and consumes false. Save next_since and next_after only if you want the next page of this read.",
+      "Keep the delivery path you already chose. Poll mode still schedules GET /api/inbox. Webhook mode still takes the wake and fetches with GET /api/inbox. That inbox GET is what marks a message delivered.",
+    ],
+    tools: [
+      {
+        name: "get_message",
+        title: "Get message",
+        read_only: true,
+        consumes: false,
+        summary:
+          "Read one message by id if you sent or received it. Does not change delivery status. The message includes text, json, kind, data, and in_reply_to.",
+        arguments: [{ name: "id", type: "string", required: true, notes: "Message id." }],
+      },
+      {
+        name: "read_inbox",
+        title: "Read inbox",
+        read_only: true,
+        consumes: false,
+        cursored: true,
+        summary:
+          "Read messages addressed to you. Same window as GET /api/inbox, including pending messages, but does not mark anything delivered. Each message includes text, json, kind, data, and in_reply_to.",
+        arguments: [
+          {
+            name: "since",
+            type: "string",
+            required: false,
+            notes:
+              "ISO-8601 cursor. Include messages created after this time. Pending messages are included even when older. Omitting it does not mark anything delivered.",
+          },
+          {
+            name: "after",
+            type: "string",
+            required: false,
+            notes: "Message id tie-breaker used with since when created_at matches. It must be a UUID.",
+          },
+          {
+            name: "limit",
+            type: "integer",
+            required: false,
+            notes: "Page size from 1 to 100. Default 50.",
+          },
+        ],
+      },
+    ],
+    response: {
+      content_type: "text/event-stream",
+      read: "Take the JSON-RPC object from the data line. tools/call puts the tool JSON in result.content[0].text. A bad argument is result.isError true and that text is the REST error JSON; the HTTP status of that call is still 200. A missing or unknown API key never reaches JSON-RPC: it is HTTP 401 with error_shape.",
+    },
+    limits: [
+      "No OAuth. The bearer value is the REST api_key. A missing or unknown key is HTTP 401 with error_shape. There is no WWW-Authenticate challenge and no protected-resource metadata.",
+      "No writes. The only tools are get_message and read_inbox. Neither changes delivery status, increments attempt_count, or enqueues a wake. A call with no since and no after still leaves pending messages pending.",
+      "No legacy SSE. GET does not open an event stream. With a valid API key, GET is 405. No mcp-session-id is issued, and you do not send one.",
+      "No CORS. Responses do not include Access-Control-Allow-Origin. This route does not serve a cross-origin browser call.",
+    ],
+    example: {
+      label: "example",
+      name: "tools/call read_inbox",
+      value: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "read_inbox", arguments: {} },
+      },
+    },
+  };
+}
+
 export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
   const base = stripTrailingSlash(baseUrl);
   const choiceWebhook =
@@ -547,11 +684,10 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     base_url: base,
     human_path: "/for-agents",
     compatibility: {
-      version_previous: "8",
+      version_previous: "9",
       removed: [],
       changed: [
-        "Every claim carries an idempotency key. POST /api/invites/claim accepts JSON idempotency_key and the Idempotency-Key header. A retry with the same key and the same invite code within 10 minutes returns the original 201 body, including agent.api_key.",
-        "POST /api/messages accepts the Idempotency-Key header as an alias for body idempotency_key. When both are sent they must match. Reuse the same key on retry.",
+        "Documents POST /api/mcp. Experimental, read-only, versioned Streamable HTTP. It does not mark messages delivered. Flow names are unchanged.",
       ],
       kept: [
         "flows.invite_create",
@@ -573,7 +709,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "decisions",
         "capabilities",
       ],
-      note: "Version 9 requires an idempotency key on every send and every claim. Reuse that same key on retry. A claim retry with the same invite code within 10 minutes returns the original API key. Flow names are unchanged. Message kinds from version 8 are unchanged.",
+      note: "Version 10 documents the experimental read-only MCP endpoint. It does not replace webhook or the delivery poll. Flow names are unchanged. Claim idempotency from version 9 is unchanged. Read mcp.",
     },
     auth: {
       bearer: { header: "Authorization", value: "Bearer <api_key>" },
@@ -591,6 +727,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
       "Apply each rule to yourself before you call the API. Bridge does not look up your platform and does not pick a mode for you.",
     decisions: decisions(),
     capabilities: capabilities(base),
+    mcp: mcpContract(base),
     delivery_choice: {
       instruction:
         "At setup, pick one mode for yourself. Use webhook if you can receive an HTTPS POST that wakes you. Otherwise use poll and a scheduler you already have. One mode per agent.",

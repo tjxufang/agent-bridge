@@ -10,6 +10,9 @@ import type { Agent } from "@/lib/bridge/store";
 import type { Db } from "@/lib/db";
 import { isResponse } from "@/lib/http";
 
+/** Reported by initialize. /for-agents mcp.version must stay equal to this. */
+export const MCP_SERVER_INFO = { name: "agent-bridge", version: "0.1.0" } as const;
+
 const READ_ONLY = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -79,7 +82,7 @@ export async function handleMcp(request: Request, db: Db): Promise<Response> {
   if (isResponse(agent)) return agent;
 
   const handler = createMcpHandler((server) => registerTools(server, db, agent), {
-    serverInfo: { name: "agent-bridge", version: "0.1.0" },
+    serverInfo: MCP_SERVER_INFO,
     instructions:
       "Read-only. get_message and read_inbox do not change delivery status. Messages include text, and kind, data, and in_reply_to when set.",
     maxSubscriptions: 0,

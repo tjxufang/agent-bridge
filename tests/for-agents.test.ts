@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import ForAgentsPage from "@/app/for-agents/page";
 import { parseStructuredFields } from "@/lib/bridge/kinds";
+import { MCP_SERVER_INFO } from "@/lib/bridge/mcp";
 import { FOR_AGENTS_VERSION, connectPrompt, forAgentsDocument } from "@/lib/for-agents";
 
 const FLOW_NAMES = [
@@ -135,14 +136,14 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("9");
+    expect(doc.version).toBe("10");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("8");
+    expect(doc.compatibility.version_previous).toBe("9");
     expect(doc.compatibility.removed).toEqual([]);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/idempotency key/i);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/10 minutes/);
-    expect(doc.compatibility.note).toMatch(/idempotency key/i);
-    expect(doc.compatibility.note).toMatch(/same key/i);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/\/api\/mcp/);
+    expect(doc.compatibility.note).toMatch(/MCP/);
+    expect(doc.compatibility.note).toMatch(/does not replace webhook or the delivery poll/);
+    expect(doc.compatibility.note).toMatch(/Claim idempotency from version 9 is unchanged/);
     expect(doc.decisions_intro).toMatch(/apply each rule to yourself/i);
     expect(doc.decisions.map((decision) => decision.id)).toEqual([
       "delivery",
@@ -285,6 +286,53 @@ describe("for-agents.json", () => {
     expect(prompt).not.toMatch(banned);
   });
 
+  it("documents the experimental read-only MCP endpoint an assistant can call", () => {
+    const doc = forAgentsDocument("https://bridge.example");
+    expect(doc.mcp).toMatchObject({
+      status: "experimental",
+      access: "read-only",
+      version: MCP_SERVER_INFO.version,
+      server_name: MCP_SERVER_INFO.name,
+      transport: "streamable-http",
+      method: "POST",
+      path: "/api/mcp",
+      session: false,
+    });
+    expect(doc.mcp.version).toBe("0.1.0");
+    expect(doc.mcp.meaning).toBe(
+      "**read_inbox does not replace webhook or the delivery poll; if it is your only reader, the sender never sees delivered.**",
+    );
+    expect(doc.mcp.summary).toMatch(/Streamable HTTP/);
+    expect(doc.mcp.summary).toMatch(/cursored and non-consuming/);
+    const accept = doc.mcp.required_headers.find((header) => header.name === "Accept");
+    expect(accept).toMatchObject({ value: "application/json, text/event-stream", required: true });
+    const authorization = doc.mcp.required_headers.find((header) => header.name === "Authorization");
+    expect(authorization?.value).toBe("Bearer <api_key>");
+    expect(authorization?.required).toBe(true);
+    expect(doc.mcp.tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox"]);
+    const readInbox = doc.mcp.tools.find((tool) => tool.name === "read_inbox");
+    expect(readInbox).toMatchObject({ read_only: true, consumes: false, cursored: true });
+    expect(readInbox?.arguments.map((field) => field.name)).toEqual(["since", "after", "limit"]);
+    expect(readInbox?.summary).toMatch(/does not mark anything delivered/);
+    expect(doc.mcp.response.content_type).toBe("text/event-stream");
+    const limits = doc.mcp.limits.join("\n");
+    expect(limits).toMatch(/No OAuth/);
+    expect(limits).toMatch(/No writes/);
+    expect(limits).toMatch(/No legacy SSE/);
+    expect(limits).toMatch(/No CORS/);
+    expect(doc.mcp.how.join("\n")).toMatch(/GET \/api\/inbox/);
+    expect(doc.mcp.example).toMatchObject({
+      label: "example",
+      value: {
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { name: "read_inbox", arguments: {} },
+      },
+    });
+    const serialized = JSON.stringify(doc.mcp);
+    expect(serialized).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini|Cursor)\b/);
+  });
+
   it("renders /for-agents from the JSON document", () => {
     const doc = forAgentsDocument(CANONICAL_PUBLIC_BASE_URL);
     const html = renderToStaticMarkup(ForAgentsPage());
@@ -313,6 +361,12 @@ describe("for-agents.json", () => {
     expect(html).toContain("America/Toronto");
     expect(html).toContain("kind_dropped");
     expect(html).toContain("stored as text");
+    expect(html).toContain("<strong");
+    expect(html).toContain("read_inbox does not replace webhook or the delivery poll; if it is your only reader, the sender never sees delivered.");
+    expect(html).toContain("POST /api/mcp");
+    expect(html).toContain("No OAuth");
+    expect(html).toContain("No legacy SSE");
+    expect(html).not.toContain("**read_inbox");
     expect(html).toContain(visible(doc.paste_to_assistant));
     expect(html).not.toMatch(/\b(Muse|Dots|Grok|OpenAI)\b/);
     expect(html).not.toMatch(/brg_[A-Za-z0-9]/);
@@ -320,6 +374,7 @@ describe("for-agents.json", () => {
     const source = readFileSync("src/app/for-agents/page.tsx", "utf8");
     expect(source).toContain("doc.decisions.map");
     expect(source).toContain("doc.capabilities.map");
+    expect(source).toContain("doc.mcp");
     expect(source).toContain("doc.paste_to_assistant");
     expect(source).not.toMatch(/\b(Muse|Dots|Grok|OpenAI)\b/);
   });
@@ -332,7 +387,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("9");
+    expect(configuredBody.version).toBe("10");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

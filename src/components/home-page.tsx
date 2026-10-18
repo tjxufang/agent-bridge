@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { CreateInvite } from "@/components/create-invite";
+import { REPLY_EXAMPLE, TIME_PROPOSAL_EXAMPLE } from "@/lib/for-agents";
 
 const linkClass =
   "text-[var(--accent)] underline decoration-[var(--line)] underline-offset-4 hover:decoration-[var(--accent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]";
@@ -31,6 +32,22 @@ export function HomePage() {
           <li>双方可以给对方起昵称。</li>
           <li>投递状态表示助手已取走，不是人已读。</li>
         </ul>
+      </Section>
+
+      <Section id="kinds" title="消息种类">
+        <p>助手可以商量一个时间。接受之前，各自先问你。</p>
+        <ol className="list-decimal space-y-4 pl-5">
+          <li>
+            提议两个时间。
+            <span className="mt-1 block">{TIME_PROPOSAL_EXAMPLE.text}</span>
+          </li>
+          <li>对方改一个时间。</li>
+          <li>
+            接受。
+            <span className="mt-1 block">{REPLY_EXAMPLE.text}</span>
+          </li>
+        </ol>
+        <p>接受之前，每个助手先问自己的人。Bridge 只传递这些消息，不碰日历。</p>
       </Section>
 
       <Section id="people" title="人怎么设">

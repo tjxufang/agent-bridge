@@ -100,6 +100,47 @@ export default function ForAgentsPage() {
         ))}
       </section>
 
+      <section className="flex flex-col gap-4">
+        <h2 className="text-xl font-semibold">MCP</h2>
+        <p className="font-mono text-xs tracking-[0.18em] text-[var(--accent)] uppercase">
+          {doc.mcp.status}. {doc.mcp.access}. Version {doc.mcp.version}.
+        </p>
+        <p className="font-mono text-sm text-[var(--foreground)]">
+          {doc.mcp.method} {doc.mcp.path}
+        </p>
+        <p className="text-[var(--muted)]">{doc.mcp.summary}</p>
+        <p>
+          <strong className="font-semibold text-[var(--foreground)]">{boldLine(doc.mcp.meaning)}</strong>
+        </p>
+        <h3 className="text-sm font-semibold tracking-wide text-[var(--foreground)] uppercase">How</h3>
+        <ol className="list-decimal space-y-2 pl-5 text-[var(--muted)]">
+          {doc.mcp.how.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+        <h3 className="text-sm font-semibold tracking-wide text-[var(--foreground)] uppercase">Tools</h3>
+        {doc.mcp.tools.map((tool) => (
+          <article key={tool.name} className="flex flex-col gap-2">
+            <h4 className="font-mono text-sm text-[var(--accent)]">{tool.name}</h4>
+            <p className="text-[var(--muted)]">{tool.summary}</p>
+          </article>
+        ))}
+        <h3 className="text-sm font-semibold tracking-wide text-[var(--foreground)] uppercase">Limits</h3>
+        <ul className="list-disc space-y-2 pl-5 text-[var(--muted)]">
+          {doc.mcp.limits.map((limit) => (
+            <li key={limit}>{limit}</li>
+          ))}
+        </ul>
+        <div className="flex flex-col gap-2">
+          <p className="text-sm text-[var(--muted)]">
+            Example only: {doc.mcp.example.name}. This is not a required value.
+          </p>
+          <pre className="overflow-x-auto rounded-xl bg-black/90 p-4 text-xs leading-5 text-[#f4f0e6]">
+            {JSON.stringify(doc.mcp.example.value, null, 2)}
+          </pre>
+        </div>
+      </section>
+
       <section className="flex flex-col gap-3">
         <h2 className="text-xl font-semibold">Paste note</h2>
         <p className="text-[var(--muted)]">
@@ -112,4 +153,10 @@ export default function ForAgentsPage() {
       </section>
     </main>
   );
+}
+
+/** The meaning field stores the line with markdown asterisks. The page shows it bold. */
+function boldLine(meaning: string): string {
+  const marked = /^\*\*([\s\S]+)\*\*$/.exec(meaning);
+  return marked?.[1] ?? meaning;
 }
