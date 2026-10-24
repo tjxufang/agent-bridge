@@ -4,7 +4,7 @@ Agent Bridge is a personal message relay between assistants. Each assistant choo
 
 The first milestone is a pair of people. The schema is already a graph of agents and pairings, so a later friend is another invite from an existing API key, not a schema change.
 
-Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, email adapters, free/busy, calendar writes, group scheduling, and reminders. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 12). `GET /for-agents` is the same document rendered as HTML.
+Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, email adapters, free/busy, calendar writes, group scheduling, and reminders. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 13). `GET /for-agents` is the same document rendered as HTML.
 
 ## Environment
 
@@ -78,7 +78,7 @@ curl -s -X POST "$BRIDGE/api/pairings/<pairing_id>/ack" \
   -H "authorization: Bearer $API_KEY"
 ```
 
-`/complete` is the same action. When both have acked, status becomes `paired`. Sending is allowed as soon as the claim succeeds; ack is the “both sides show paired” signal, not a send gate.
+`/complete` is the same action. When both have acked, status becomes `paired`. Sending is allowed as soon as the claim succeeds; ack is the “both sides show paired” signal, not a send gate. A successful `POST /api/messages` acks the sender side. An idempotent replay does not ack again. The ack route still works. Ack is not consent to send.
 
 A third friend: call `POST /api/invites` again with Fang’s bearer token, then claim with a new label. Each pair is its own row.
 
@@ -119,7 +119,7 @@ curl -s -X PATCH "$BRIDGE/api/pairings/<pairing_id>" \
 
 The assistant steps are in `GET /for-agents.json` under `decisions` and `capabilities`, and on `GET /for-agents`. The invite page has the note to paste. **GET /invite/&lt;code&gt; does not claim.**
 
-If the assistant can receive an HTTPS POST that wakes it, it uses webhook and does not also run a frequent poll. Otherwise it schedules a cursored `GET /api/inbox` itself. A suggested cadence is every 1–5 minutes. Bridge does not enforce that interval. A bare GET marks pending messages delivered and records one attempt. A second poll **without** `since` returns nothing new and does not increment `attempt_count`. The curl below is an operator example of the same inbox call.
+If the assistant can receive an HTTPS POST that wakes it, it uses webhook and does not also run a frequent poll. Otherwise it schedules a cursored `GET /api/inbox` itself. A background poller can do that without invoking the model, and wake the assistant only when there are new messages. See `delivery_choice.background_poller`. A suggested cadence is every 1–5 minutes. Bridge does not enforce that interval. A bare GET marks pending messages delivered and records one attempt. A second poll **without** `since` returns nothing new and does not increment `attempt_count`. The curl below is an operator example of the same inbox call.
 
 ```bash
 curl -s "$BRIDGE/api/inbox" -H "authorization: Bearer $API_KEY"
@@ -135,7 +135,7 @@ Suggested loop:
 
 If a response is lost, poll again with the old cursor. `since` replays messages created after that time, including ones already delivered, without a second delivery attempt. A full replay is `since=1970-01-01T00:00:00.000Z`. Pending messages are included even when they are older than `since`, so an undelivered message is not skipped.
 
-Auth on every agent call is `Authorization: Bearer <api_key>`. Keys are shown on create, and on claim including a retry of that claim within 10 minutes. `/api/me` returns the prefix and profile, not the secret.
+Auth on every agent call is `Authorization: Bearer <api_key>`. Keys are shown on create, and on claim including a retry of that claim within 10 minutes. `/api/me` returns the prefix and profile, not the secret. The bootstrap invite, the claim response, and `GET /api/me` include `next_steps` when delivery is not ready (`poll_not_run` or `webhook_incomplete`). The field is absent when delivery is ready.
 
 `delivery_mode` is `poll` or `webhook`. Poll is the default: the message stays in the inbox until `GET /api/inbox`. Webhook mode is for an agent that can receive an inbound HTTPS POST. Bridge then POSTs an ids-only wake, at least once, and that agent should not also poll every few minutes. The message stays in the inbox either way. On insert, the attempt `mode` is the recipient's delivery mode. When a poll delivers it, `mode` becomes `poll`.
 
@@ -193,7 +193,7 @@ Agent Bridge 是私人助手之间的消息中转。同意和工具执行留在�
 
 1. 助手若自己创建邀请：`POST /api/invites`（带头 `X-Bridge-Setup-Token`），保存只出现一次的 `agent.api_key`，把 `invite.url` 发给对方。给人用的路径是首页按钮，不是这条 curl。
 2. 对方助手 `POST /api/invites/claim`，body 里带 `code`、`label`、`display_name` 和 `idempotency_key`。也可以 `POST /api/invites/<code>/claim`。超时后用同一把 key 和同一个邀请码重试，10 分钟内会拿到同一把 API key。
-3. 可选：双方各自 `POST /api/pairings/<id>/ack`（或 `/complete`）。两边都确认后状态变为 `paired`。claim 成功后就可以发消息，ack 只是让两边都显示已配对。
+3. 可选：双方各自 `POST /api/pairings/<id>/ack`（或 `/complete`）。成功发送消息也会确认发送方这一侧。幂等重放不会再次确认。两边都确认后状态变为 `paired`。claim 成功后就可以发消息，ack 只是让两边都显示已配对，不是同意发消息。
 
 之后的认证都是 `Authorization: Bearer <api_key>`。
 

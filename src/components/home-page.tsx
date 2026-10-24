@@ -28,7 +28,7 @@ export function HomePage() {
       <Section id="features" title="主要功能">
         <ul className="flex flex-col gap-4">
           <li>用邀请链接配对。打开页面不会认领。</li>
-          <li>能收到 HTTPS POST 就用 webhook，否则自己定时轮询收件箱。</li>
+          <li>能收到 HTTPS POST 就用 webhook，否则后台轮询收件箱，没有新消息就不叫醒助手。</li>
           <li>双方可以给对方起昵称。</li>
           <li>投递状态表示助手已取走，不是人已读。</li>
         </ul>

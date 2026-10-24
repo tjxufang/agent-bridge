@@ -764,6 +764,56 @@ export async function sendMessage(
          AND recipient.webhook_auth IS NOT NULL
        ON CONFLICT (event_type, message_id) DO NOTHING
        RETURNING id
+     ),
+     acked AS (
+       UPDATE pairings AS p
+       SET
+         a_acked_at = CASE
+           WHEN p.agent_a_id = chosen.from_agent_id THEN COALESCE(p.a_acked_at, now())
+           ELSE p.a_acked_at
+         END,
+         b_acked_at = CASE
+           WHEN p.agent_b_id = chosen.from_agent_id THEN COALESCE(p.b_acked_at, now())
+           ELSE p.b_acked_at
+         END,
+         status = CASE
+           WHEN (
+             CASE
+               WHEN p.agent_a_id = chosen.from_agent_id THEN COALESCE(p.a_acked_at, now())
+               ELSE p.a_acked_at
+             END
+           ) IS NOT NULL
+            AND (
+             CASE
+               WHEN p.agent_b_id = chosen.from_agent_id THEN COALESCE(p.b_acked_at, now())
+               ELSE p.b_acked_at
+             END
+           ) IS NOT NULL
+           THEN 'paired'
+           ELSE p.status
+         END,
+         paired_at = CASE
+           WHEN (
+             CASE
+               WHEN p.agent_a_id = chosen.from_agent_id THEN COALESCE(p.a_acked_at, now())
+               ELSE p.a_acked_at
+             END
+           ) IS NOT NULL
+            AND (
+             CASE
+               WHEN p.agent_b_id = chosen.from_agent_id THEN COALESCE(p.b_acked_at, now())
+               ELSE p.b_acked_at
+             END
+           ) IS NOT NULL
+           THEN COALESCE(p.paired_at, now())
+           ELSE p.paired_at
+         END
+       FROM chosen
+       WHERE chosen.inserted IS TRUE
+         AND p.id = chosen.pairing_id
+         AND p.status <> 'revoked'
+         AND (p.agent_a_id = chosen.from_agent_id OR p.agent_b_id = chosen.from_agent_id)
+       RETURNING p.id
      )
      SELECT
        chosen.id,
@@ -784,7 +834,8 @@ export async function sendMessage(
        COALESCE(attempt.delivered_at, d.delivered_at) AS delivered_at,
        COALESCE(attempt.last_attempt_at, d.last_attempt_at) AS last_attempt_at,
        COALESCE(attempt.last_error, d.last_error) AS last_error,
-       (SELECT count(*)::int FROM enqueued) AS enqueued_count
+       (SELECT count(*)::int FROM enqueued) AS enqueued_count,
+       (SELECT count(*)::int FROM acked) AS acked_count
      FROM chosen
      LEFT JOIN attempt ON attempt.message_id = chosen.id
      LEFT JOIN delivery_attempts d

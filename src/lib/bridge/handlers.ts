@@ -17,6 +17,7 @@ import {
   getMessage,
   getPairing,
   inviteClaimTarget,
+  lastInboxPollAt,
   listPairings,
   messageOnPairing,
   pollInbox,
@@ -110,6 +111,37 @@ function toPublicPairing(pairing: Pairing) {
       delivery_mode: pairing.peer.deliveryMode,
     },
   };
+}
+
+type NextStep = { code: "poll_not_run" | "webhook_incomplete"; detail: string };
+
+const POLL_NOT_RUN_DETAIL =
+  "Schedule a cursored GET /api/inbox, or the background poller, or switch to webhook. Then POST /api/selftest.";
+const WEBHOOK_INCOMPLETE_DETAIL =
+  "PATCH /api/me with webhook_url and webhook_auth, or switch to poll and schedule a cursored GET /api/inbox. Then POST /api/selftest.";
+
+/** Empty when delivery can already receive. Omitted from the response in that case. */
+function deliveryNextSteps(input: {
+  deliveryMode: "poll" | "webhook";
+  webhookUrl: string | null;
+  webhookAuthSet: boolean;
+  lastInboxPollAt: string | null;
+}): NextStep[] {
+  if (input.deliveryMode === "webhook") {
+    if (!input.webhookUrl || !input.webhookAuthSet) {
+      return [{ code: "webhook_incomplete", detail: WEBHOOK_INCOMPLETE_DETAIL }];
+    }
+    return [];
+  }
+  if (input.lastInboxPollAt == null) {
+    return [{ code: "poll_not_run", detail: POLL_NOT_RUN_DETAIL }];
+  }
+  return [];
+}
+
+function withNextSteps<T extends Record<string, unknown>>(body: T, steps: NextStep[]): T & { next_steps?: NextStep[] } {
+  if (steps.length === 0) return body;
+  return { ...body, next_steps: steps };
 }
 
 function toPublicAgent(agent: Agent, apiKey?: string) {
@@ -298,10 +330,22 @@ export async function postInvite(request: Request, db: Db): Promise<Response> {
     const stored = await findAgentByApiKey(db, apiKey.hash);
     if (!stored) return jsonError(500, "internal", "Internal error");
     logEvent("invite.created", { agent_id: stored.id, bootstrap: true });
-    return json(201, {
-      invite: invitePayload(request, code.raw, created.expiresAt),
-      agent: toPublicAgent(stored, apiKey.raw),
-    });
+    const polledAt = await lastInboxPollAt(db, stored.id);
+    return json(
+      201,
+      withNextSteps(
+        {
+          invite: invitePayload(request, code.raw, created.expiresAt),
+          agent: toPublicAgent(stored, apiKey.raw),
+        },
+        deliveryNextSteps({
+          deliveryMode: stored.deliveryMode,
+          webhookUrl: stored.webhookUrl,
+          webhookAuthSet: stored.webhookAuthSet,
+          lastInboxPollAt: polledAt,
+        }),
+      ),
+    );
   }
 
   const created = await createInvite(db, {
@@ -360,16 +404,26 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
     apiKeyPrefix: apiKey.prefix,
     createdAt: new Date(0).toISOString(),
   };
-  const payload = JSON.stringify({
-    agent: toPublicAgent(draft, apiKey.raw),
-    pairing: {
-      id: pairingId,
-      status: "pending_ack",
-      you_acked: false,
-      peer_acked: false,
-      peer: { id: target.inviterAgentId, label: target.inviterLabel },
-    },
-  });
+  const payload = JSON.stringify(
+    withNextSteps(
+      {
+        agent: toPublicAgent(draft, apiKey.raw),
+        pairing: {
+          id: pairingId,
+          status: "pending_ack",
+          you_acked: false,
+          peer_acked: false,
+          peer: { id: target.inviterAgentId, label: target.inviterLabel },
+        },
+      },
+      deliveryNextSteps({
+        deliveryMode: fields.deliveryMode,
+        webhookUrl: fields.webhookUrl,
+        webhookAuthSet: false,
+        lastInboxPollAt: null,
+      }),
+    ),
+  );
   const sealed = sealClaimReplay(payload, idempotencyKey, codeHash);
   const result = await claimInviteOnce(db, {
     codeHash,
@@ -437,7 +491,19 @@ export async function getInvite(db: Db, code: string): Promise<Response> {
 export async function getMe(request: Request, db: Db): Promise<Response> {
   const agent = await authenticate(db, request);
   if (isResponse(agent)) return agent;
-  return json(200, { agent: toPublicAgent(agent) });
+  const polledAt = await lastInboxPollAt(db, agent.id);
+  return json(
+    200,
+    withNextSteps(
+      { agent: toPublicAgent(agent) },
+      deliveryNextSteps({
+        deliveryMode: agent.deliveryMode,
+        webhookUrl: agent.webhookUrl,
+        webhookAuthSet: agent.webhookAuthSet,
+        lastInboxPollAt: polledAt,
+      }),
+    ),
+  );
 }
 
 export async function patchMe(request: Request, db: Db): Promise<Response> {
