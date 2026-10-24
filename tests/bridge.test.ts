@@ -6,6 +6,8 @@ import {
   getInbox,
   getMe,
   getOneMessage,
+  getOnePairing,
+  patchMe,
   postAck,
   postClaim,
   postInvite,
@@ -78,6 +80,7 @@ async function bootstrap(label = "fang", extra: Json = {}) {
     agentId: String(agent.id),
     code: String(invite.code),
     url: String(invite.url),
+    body,
   };
 }
 
@@ -596,5 +599,203 @@ describe("claim idempotency", () => {
     expect((reused.body.agent as Json).id).not.toBe(firstAgent.id);
     expect((reused.body.agent as Json).api_key).not.toBe(apiKey);
     expect(logs.join("\n")).not.toContain(KEY);
+  });
+});
+
+function stamp(value: unknown): string | null {
+  if (value == null) return null;
+  return new Date(String(value)).toISOString();
+}
+
+describe("auto-ack on send", () => {
+  it("acks the sender on a new message and leaves an idempotent replay unchanged", async () => {
+    const fang = await bootstrap();
+    const claimed = await claim(fang.code, "muse");
+    const museKey = String((claimed.body.agent as Json).api_key);
+    const museId = String((claimed.body.agent as Json).id);
+    const pairingId = String((claimed.body.pairing as Json).id);
+
+    const sent = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({
+          from: fang.agentId,
+          to: museId,
+          text: "connected",
+          idempotency_key: "ack-send-1",
+        }),
+      }),
+      db,
+    );
+    expect(sent.status).toBe(201);
+    const fangView = await bodyOf(
+      await getOnePairing(request(`/api/pairings/${pairingId}`, { headers: auth(fang.apiKey) }), db, pairingId),
+    );
+    expect(fangView.pairing).toMatchObject({ status: "pending_ack", you_acked: true, peer_acked: false });
+
+    const before = await db.query<{ a_acked_at: Date | string | null; b_acked_at: Date | string | null; status: string; paired_at: Date | string | null }>(
+      `SELECT status, a_acked_at, b_acked_at, paired_at FROM pairings WHERE id = $1`,
+      [pairingId],
+    );
+
+    const replay = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({
+          from: fang.agentId,
+          to: museId,
+          text: "connected",
+          idempotency_key: "ack-send-1",
+        }),
+      }),
+      db,
+    );
+    expect(replay.status).toBe(200);
+    expect((await bodyOf(replay)).idempotent_replay).toBe(true);
+    const afterReplay = await db.query<{ a_acked_at: Date | string | null; b_acked_at: Date | string | null; status: string; paired_at: Date | string | null }>(
+      `SELECT status, a_acked_at, b_acked_at, paired_at FROM pairings WHERE id = $1`,
+      [pairingId],
+    );
+    expect(afterReplay[0]?.status).toBe(before[0]?.status);
+    expect(stamp(afterReplay[0]?.a_acked_at)).toBe(stamp(before[0]?.a_acked_at));
+    expect(stamp(afterReplay[0]?.b_acked_at)).toBe(stamp(before[0]?.b_acked_at));
+    expect(stamp(afterReplay[0]?.paired_at)).toBe(stamp(before[0]?.paired_at));
+
+    const peerSent = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(museKey),
+        body: JSON.stringify({
+          from: museId,
+          to: fang.agentId,
+          text: "ack from the other side",
+          idempotency_key: "ack-send-2",
+        }),
+      }),
+      db,
+    );
+    expect(peerSent.status).toBe(201);
+    const museView = await bodyOf(
+      await getOnePairing(request(`/api/pairings/${pairingId}`, { headers: auth(museKey) }), db, pairingId),
+    );
+    expect(museView.pairing).toMatchObject({ status: "paired", you_acked: true, peer_acked: true });
+
+    const paired = await db.query<{ paired_at: Date | string | null; a_acked_at: Date | string | null; b_acked_at: Date | string | null }>(
+      `SELECT a_acked_at, b_acked_at, paired_at FROM pairings WHERE id = $1`,
+      [pairingId],
+    );
+    const replayPeer = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(museKey),
+        body: JSON.stringify({
+          from: museId,
+          to: fang.agentId,
+          text: "ack from the other side",
+          idempotency_key: "ack-send-2",
+        }),
+      }),
+      db,
+    );
+    expect(replayPeer.status).toBe(200);
+    const pairedAgain = await db.query<{ paired_at: Date | string | null; a_acked_at: Date | string | null; b_acked_at: Date | string | null }>(
+      `SELECT a_acked_at, b_acked_at, paired_at FROM pairings WHERE id = $1`,
+      [pairingId],
+    );
+    expect(stamp(pairedAgain[0]?.paired_at)).toBe(stamp(paired[0]?.paired_at));
+    expect(stamp(pairedAgain[0]?.a_acked_at)).toBe(stamp(paired[0]?.a_acked_at));
+    expect(stamp(pairedAgain[0]?.b_acked_at)).toBe(stamp(paired[0]?.b_acked_at));
+
+    const explicit = await postAck(
+      request(`/api/pairings/${pairingId}/ack`, { method: "POST", headers: auth(fang.apiKey) }),
+      db,
+      pairingId,
+    );
+    expect(explicit.status).toBe(200);
+    expect((await bodyOf(explicit)).pairing).toMatchObject({ status: "paired", you_acked: true, peer_acked: true });
+    const afterExplicit = await db.query<{ a_acked_at: Date | string | null; b_acked_at: Date | string | null }>(
+      `SELECT a_acked_at, b_acked_at FROM pairings WHERE id = $1`,
+      [pairingId],
+    );
+    expect(stamp(afterExplicit[0]?.a_acked_at)).toBe(stamp(paired[0]?.a_acked_at));
+    expect(stamp(afterExplicit[0]?.b_acked_at)).toBe(stamp(paired[0]?.b_acked_at));
+  });
+});
+
+describe("delivery next_steps", () => {
+  it("tells a poll agent to schedule a poll until GET /api/inbox has run", async () => {
+    const fang = await bootstrap();
+    expect(fang.body.next_steps).toEqual([
+      {
+        code: "poll_not_run",
+        detail: expect.stringMatching(/cursored GET \/api\/inbox/),
+      },
+    ]);
+    expect(JSON.stringify(fang.body.next_steps)).toMatch(/selftest/i);
+    expect(JSON.stringify(fang.body.next_steps)).toMatch(/background poller/);
+
+    const before = await bodyOf(await getMe(request("/api/me", { headers: auth(fang.apiKey) }), db));
+    expect(before.next_steps).toEqual(fang.body.next_steps);
+
+    const claimed = await claim(fang.code, "muse");
+    expect(claimed.response.status).toBe(201);
+    expect(claimed.body.next_steps).toEqual(fang.body.next_steps);
+
+    const polled = await getInbox(request("/api/inbox", { headers: auth(fang.apiKey) }), db);
+    expect(polled.status).toBe(200);
+    const ready = await bodyOf(await getMe(request("/api/me", { headers: auth(fang.apiKey) }), db));
+    expect(ready).not.toHaveProperty("next_steps");
+
+    const later = await postInvite(
+      request("/api/invites", {
+        method: "POST",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({ expires_in_hours: 24 }),
+      }),
+      db,
+    );
+    expect(later.status).toBe(201);
+    const laterBody = await bodyOf(later);
+    expect(laterBody).not.toHaveProperty("next_steps");
+    const webhookClaim = await claim(String((laterBody.invite as Json).code), "hook", {
+      delivery_mode: "webhook",
+      webhook_url: "https://hook.example/wake",
+    });
+    expect(webhookClaim.response.status).toBe(201);
+    expect(webhookClaim.body.next_steps).toEqual([
+      { code: "webhook_incomplete", detail: expect.stringMatching(/webhook_url and webhook_auth/) },
+    ]);
+  });
+
+  it("tells a webhook agent to finish the URL and secret, then omits the hint", async () => {
+    const fang = await bootstrap("owner", {
+      delivery_mode: "webhook",
+      webhook_url: "https://owner.example/hook",
+    });
+    const steps = fang.body.next_steps as Json[];
+    expect(steps).toEqual([
+      { code: "webhook_incomplete", detail: expect.stringMatching(/webhook_url and webhook_auth/) },
+    ]);
+    expect(String(steps[0]?.detail)).toMatch(/selftest/i);
+
+    const me = await bodyOf(await getMe(request("/api/me", { headers: auth(fang.apiKey) }), db));
+    expect(me.next_steps).toEqual(steps);
+    expect(me.agent).not.toHaveProperty("webhook_auth");
+
+    const saved = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({ webhook_auth: "receiver-secret" }),
+      }),
+      db,
+    );
+    expect(saved.status).toBe(200);
+    expect(JSON.stringify(await bodyOf(saved))).not.toContain("receiver-secret");
+    const ready = await bodyOf(await getMe(request("/api/me", { headers: auth(fang.apiKey) }), db));
+    expect(ready).not.toHaveProperty("next_steps");
+    expect((ready.agent as Json).webhook_auth_set).toBe(true);
   });
 });

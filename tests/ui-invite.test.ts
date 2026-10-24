@@ -317,7 +317,7 @@ describe("homepage sources", () => {
     expect(home).toContain('href="/for-agents"');
     expect(home).toContain('href="/for-agents.json"');
     expect(home).toContain("用邀请链接配对");
-    expect(home).toContain("能收到 HTTPS POST 就用 webhook");
+    expect(home).toContain("能收到 HTTPS POST 就用 webhook，否则后台轮询收件箱，没有新消息就不叫醒助手。");
     expect(home).toContain("双方可以给对方起昵称");
     expect(home).toContain("不是人已读");
     expect(home).toContain("打开页面不会认领");

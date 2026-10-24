@@ -63,6 +63,26 @@ export default function ForAgentsPage() {
                 <li key={limit}>{limit}</li>
               ))}
             </ul>
+            {capability.id === "poll" ? (
+              <div className="flex flex-col gap-3">
+                <h4 className="text-sm font-semibold tracking-wide text-[var(--foreground)] uppercase">
+                  {doc.delivery_choice.background_poller.name}
+                </h4>
+                <p className="text-[var(--muted)]">{doc.delivery_choice.background_poller.summary}</p>
+                <ol className="list-decimal space-y-2 pl-5 text-[var(--muted)]">
+                  {doc.delivery_choice.background_poller.how.map((step) => (
+                    <li key={step}>{step}</li>
+                  ))}
+                </ol>
+                <p className="text-[var(--muted)]">{doc.delivery_choice.background_poller.caveat}</p>
+                <p className="text-sm text-[var(--muted)]">
+                  Example only: {doc.delivery_choice.background_poller.example.name}. This is not a required script.
+                </p>
+                <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl bg-black/90 p-4 text-xs leading-5 text-[#f4f0e6]">
+                  {doc.delivery_choice.background_poller.example.value}
+                </pre>
+              </div>
+            ) : null}
             {capability.examples?.map((example) => (
               <div key={example.name} className="flex flex-col gap-2">
                 <p className="text-sm text-[var(--muted)]">
