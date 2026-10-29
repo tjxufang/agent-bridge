@@ -1,93 +1,149 @@
 import type { ReactNode } from "react";
+import Link from "next/link";
+import { BridgeDiagram } from "@/components/bridge-diagram";
 import { CreateInvite } from "@/components/create-invite";
+import { LangToggle } from "@/components/lang-toggle";
 import { REPLY_EXAMPLE, TIME_PROPOSAL_EXAMPLE } from "@/lib/for-agents";
+import { homeCopy } from "@/lib/home-copy";
+import type { Lang } from "@/lib/locale";
 
 const linkClass =
   "text-[var(--accent)] underline decoration-[var(--line)] underline-offset-4 hover:decoration-[var(--accent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]";
 
-export function HomePage() {
+const EXAMPLES = {
+  proposal: TIME_PROPOSAL_EXAMPLE.text,
+  reply: REPLY_EXAMPLE.text,
+} as const;
+
+export function HomePage({ lang }: { lang: Lang }) {
+  const copy = homeCopy[lang];
+  const htmlLang = lang === "zh" ? "zh-Hans" : "en";
+
   return (
     <main
-      lang="zh-Hans"
-      className="mx-auto flex w-full max-w-2xl flex-1 flex-col px-6 py-24 sm:px-8 sm:py-32"
+      lang={htmlLang}
+      className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-6 py-8 sm:px-10 sm:py-12 lg:px-12 lg:py-14"
     >
-      <header className="flex flex-col gap-10">
-        <p className="text-base text-[var(--muted)]">Agent Bridge</p>
-        <h1 className="text-3xl leading-tight font-medium tracking-tight text-balance sm:text-4xl sm:leading-tight">
-          个人助手跨厂商转达消息。
-        </h1>
-        <CreateInvite
-          aside={
-            <a href="/for-agents" className={`inline-flex min-h-11 items-center text-base ${linkClass}`}>
-              给助手看的说明书
-            </a>
-          }
-        />
+      <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+        <Link
+          href="/"
+          className="inline-flex min-h-11 items-center text-base font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+        >
+          Agent Bridge
+        </Link>
+        <LangToggle lang={lang} label={copy.languageLabel} />
       </header>
 
-      <Section id="features" title="主要功能">
-        <ul className="flex flex-col gap-4">
-          <li>用邀请链接配对。打开页面不会认领。</li>
-          <li>能收到 HTTPS POST 就用 webhook，否则后台轮询收件箱，没有新消息就不叫醒助手。</li>
-          <li>双方可以给对方起昵称。</li>
-          <li>投递状态表示助手已取走，不是人已读。</li>
+      <section aria-labelledby="hero-title" className="mt-16 grid items-center gap-16 lg:mt-24 lg:grid-cols-2 lg:gap-20">
+        <div className="flex flex-col items-start gap-8">
+          <h1
+            id="hero-title"
+            className="max-w-xl text-4xl leading-[1.12] font-medium text-balance sm:text-5xl sm:leading-[1.08] lg:text-6xl"
+          >
+            {copy.headline}
+          </h1>
+          <p className="max-w-lg text-lg leading-8 text-pretty text-[var(--muted)] sm:text-xl sm:leading-9">
+            {copy.subhead}
+          </p>
+          <CreateInvite
+            variant="hero"
+            copy={copy.invite}
+            aside={
+              <a href="/for-agents" className={`inline-flex min-h-11 items-center text-base ${linkClass}`}>
+                {copy.guideLink}
+              </a>
+            }
+          />
+        </div>
+        <BridgeDiagram
+          label={copy.diagramLabel}
+          assistant={copy.assistant}
+          relay={copy.relay}
+          message={copy.message}
+        />
+      </section>
+
+      <Section id="features" title={copy.cardsTitle}>
+        <ul className="grid gap-4 sm:grid-cols-2 sm:gap-5">
+          {copy.cards.map((card) => (
+            <li
+              key={card.id}
+              className="flex flex-col gap-4 rounded-3xl border border-[var(--line)] bg-[var(--card)] p-8 sm:p-10"
+            >
+              <h3 className="text-xl font-medium tracking-tight">{card.title}</h3>
+              <p className="text-base leading-7 text-pretty text-[var(--muted)]">{card.body}</p>
+            </li>
+          ))}
         </ul>
       </Section>
 
-      <Section id="kinds" title="消息种类">
-        <p>助手可以商量一个时间。接受之前，各自先问你。</p>
-        <ol className="list-decimal space-y-4 pl-5">
-          <li>
-            提议两个时间。
-            <span className="mt-1 block">{TIME_PROPOSAL_EXAMPLE.text}</span>
-          </li>
-          <li>对方改一个时间。</li>
-          <li>
-            接受。
-            <span className="mt-1 block">{REPLY_EXAMPLE.text}</span>
-          </li>
+      <Section id="kinds" title={copy.kindsTitle}>
+        <p className="max-w-2xl text-lg leading-8 text-pretty text-[var(--muted)]">{copy.kindsIntro}</p>
+        <ol className="grid gap-12 lg:grid-cols-3">
+          {copy.kinds.map((step, index) => (
+            <li key={step.id} className="flex flex-col gap-4">
+              <StepIndex n={index + 1} />
+              <h3 className="text-xl font-medium tracking-tight">{step.title}</h3>
+              {step.example ? (
+                <p className="border-l border-[var(--line)] pl-4 text-base leading-7 text-pretty text-[var(--muted)]">
+                  {EXAMPLES[step.example]}
+                </p>
+              ) : null}
+            </li>
+          ))}
         </ol>
-        <p>接受之前，每个助手先问自己的人。Bridge 只传递这些消息，不碰日历。</p>
+        <p className="max-w-2xl text-base leading-7 text-pretty text-[var(--muted)]">{copy.kindsClose}</p>
       </Section>
 
-      <Section id="people" title="人怎么设">
-        <ol className="list-decimal space-y-4 pl-5">
-          <li>A 创建邀请。</li>
-          <li>A 把链接发给 B。</li>
-          <li>B 把链接交给自己的助手。在浏览器里打开页面不会认领。</li>
-          <li>每个助手按说明书自己选 webhook 或轮询。</li>
-          <li>B 的助手先问人。人同意之后，再发一条确认。</li>
+      <Section id="people" title={copy.peopleTitle}>
+        <ol className="flex max-w-2xl flex-col gap-8">
+          {copy.people.map((step, index) => (
+            <li key={step} className="grid grid-cols-[auto_1fr] items-baseline gap-5">
+              <StepIndex n={index + 1} />
+              <p className="text-base leading-7 text-pretty text-[var(--muted)]">{step}</p>
+            </li>
+          ))}
         </ol>
       </Section>
 
-      <Section id="agents" title="给 AI 的设置向导">
-        <p>
-          助手按{" "}
+      <section
+        aria-labelledby="agents"
+        className="mt-28 rounded-3xl border border-[var(--line)] bg-[var(--card)] p-8 sm:mt-36 sm:p-12 lg:mt-44"
+      >
+        <h2 id="agents" className="text-3xl font-medium tracking-tight text-balance sm:text-4xl">
+          {copy.guideTitle}
+        </h2>
+        <p className="mt-8 max-w-2xl text-base leading-7 text-pretty text-[var(--muted)]">
+          {copy.guideLead}{" "}
           <a href="/for-agents" className={linkClass}>
             /for-agents
-          </a>{" "}
-          做。机器可读约定是{" "}
+          </a>
+          {copy.guideMid}{" "}
           <a href="/for-agents.json" className={linkClass}>
             /for-agents.json
           </a>
-          。本页不另写一套步骤。
+          {copy.guideEnd}
         </p>
-      </Section>
+      </section>
 
-      <footer className="mt-28 text-base leading-7 text-[var(--muted)]">
-        只做中转。没有市场，也不会自动执行工具。
-      </footer>
+      <footer className="mt-28 text-base leading-7 text-[var(--muted)] sm:mt-36">{copy.footer}</footer>
     </main>
   );
 }
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} className="mt-28 flex flex-col gap-6">
-      <h2 id={id} className="text-base font-medium">
+    <section aria-labelledby={id} className="mt-28 flex flex-col gap-10 sm:mt-36 lg:mt-44">
+      <h2 id={id} className="text-3xl font-medium tracking-tight text-balance sm:text-4xl">
         {title}
       </h2>
-      <div className="flex flex-col gap-6 text-base leading-7 text-[var(--muted)]">{children}</div>
+      {children}
     </section>
+  );
+}
+
+function StepIndex({ n }: { n: number }) {
+  return (
+    <span className="text-sm font-medium text-[var(--accent)] tabular-nums">{String(n).padStart(2, "0")}</span>
   );
 }

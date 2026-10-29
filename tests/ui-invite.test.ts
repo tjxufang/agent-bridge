@@ -278,11 +278,13 @@ describe("POST /api/ui/create-invite", () => {
 describe("homepage sources", () => {
   it("keeps the setup token out of client code", () => {
     const client = readFileSync("src/components/create-invite.tsx", "utf8");
+    const inviteCopy = readFileSync("src/lib/invite-copy.ts", "utf8");
     const home = readFileSync("src/components/home-page.tsx", "utf8");
     const page = readFileSync("src/app/page.tsx", "utf8");
     const route = readFileSync("src/app/api/ui/create-invite/route.ts", "utf8");
-    expect(client).toContain("创建邀请");
-    expect(client).toContain("复制链接");
+    expect(inviteCopy).toContain("创建邀请");
+    expect(inviteCopy).toContain("复制链接");
+    expect(client).toContain("zhInviteCopy");
     expect(client).toContain('fetch("/api/ui/create-invite"');
     expect(client).not.toContain("BRIDGE_SETUP_TOKEN");
     expect(client).not.toContain("NEXT_PUBLIC_");
@@ -302,36 +304,49 @@ describe("homepage sources", () => {
   it("explains the bridge on one homepage and keeps the invite page", () => {
     const brief = readFileSync("src/components/human-bridge-brief.tsx", "utf8");
     const home = readFileSync("src/components/home-page.tsx", "utf8");
+    const copy = readFileSync("src/lib/home-copy.ts", "utf8");
+    const styles = readFileSync("src/app/globals.css", "utf8");
     const invite = readFileSync("src/app/invite/[code]/page.tsx", "utf8");
     const client = readFileSync("src/components/create-invite.tsx", "utf8");
 
-    const order = ["个人助手跨厂商转达消息", "主要功能", "消息种类", "人怎么设", "给 AI 的设置向导", "只做中转"];
+    const claims = [
+      "个人助手跨厂商转达消息",
+      "主要功能",
+      "用邀请链接配对",
+      "能收到 HTTPS POST 就用 webhook，否则后台轮询收件箱，没有新消息就不叫醒助手。",
+      "双方可以给对方起昵称",
+      "不是人已读",
+      "打开页面不会认领",
+      "消息种类",
+      "助手可以商量一个时间。接受之前，各自先问你。",
+      "人怎么设",
+      "给 AI 的设置向导",
+      "给助手看的说明书",
+      "助手按",
+      "本页不另写一套步骤",
+      "没有市场",
+      "也不会自动执行工具",
+      "只做中转",
+    ];
+    for (const claim of claims) expect(copy).toContain(claim);
+
+    expect(home).toContain('href="/for-agents"');
+    expect(home).toContain('href="/for-agents.json"');
+    expect(home).toContain("TIME_PROPOSAL_EXAMPLE");
+    expect(home).toContain("REPLY_EXAMPLE");
+    expect(home).toContain("LangToggle");
+    expect(styles).toContain("prefers-reduced-motion");
+    expect(`${home}\n${copy}`).not.toMatch(/automatic scheduling|books meetings|seamless|powerful/i);
+    expect(`${home}\n${copy}`).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/);
+
+    const rendered = renderToStaticMarkup(HomePage({ lang: "zh" }));
+    const order = ["个人助手跨厂商转达消息", "主要功能", "消息种类", "人怎么设", "给 AI 的设置向导"];
     let cursor = -1;
     for (const marker of order) {
-      const next = home.indexOf(marker);
+      const next = rendered.indexOf(marker);
       expect(next).toBeGreaterThan(cursor);
       cursor = next;
     }
-
-    expect(home).toContain("给助手看的说明书");
-    expect(home).toContain('href="/for-agents"');
-    expect(home).toContain('href="/for-agents.json"');
-    expect(home).toContain("用邀请链接配对");
-    expect(home).toContain("能收到 HTTPS POST 就用 webhook，否则后台轮询收件箱，没有新消息就不叫醒助手。");
-    expect(home).toContain("双方可以给对方起昵称");
-    expect(home).toContain("不是人已读");
-    expect(home).toContain("打开页面不会认领");
-    expect(home).toContain("给 AI 的设置向导");
-    expect(home).toContain("助手按");
-    expect(home).toContain("本页不另写一套步骤");
-    expect(home).toContain("没有市场");
-    expect(home).toContain("也不会自动执行工具");
-    expect(home).toContain("TIME_PROPOSAL_EXAMPLE");
-    expect(home).toContain("REPLY_EXAMPLE");
-    expect(home).not.toMatch(/automatic scheduling|books meetings|seamless|powerful/i);
-    expect(home).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/);
-
-    const rendered = renderToStaticMarkup(HomePage());
     expect(rendered).toContain("助手可以商量一个时间。接受之前，各自先问你。");
     expect(rendered).toContain("提议两个时间。");
     expect(rendered).toContain(TIME_PROPOSAL_EXAMPLE.text);
@@ -339,7 +354,40 @@ describe("homepage sources", () => {
     expect(rendered).toContain("接受。");
     expect(rendered).toContain(REPLY_EXAMPLE.text);
     expect(rendered).toContain("接受之前，每个助手先问自己的人。Bridge 只传递这些消息，不碰日历。");
+    expect(rendered).toContain("创建邀请");
+    expect(rendered).toContain('href="/?lang=en"');
+    expect(rendered).toContain('lang="zh-Hans"');
+    expect(rendered).not.toContain("Create invite");
     expect(rendered).not.toMatch(/automatic scheduling|books meetings for you|seamless|powerful/i);
+
+    const english = renderToStaticMarkup(HomePage({ lang: "en" }));
+    expect(english).toContain("Personal assistants pass messages across vendors.");
+    expect(english).toContain("Pair with an invite link. Opening the page does not claim it.");
+    expect(english).toContain(
+      "If it can receive an HTTPS POST, use a webhook. Otherwise poll the inbox in the background, and do not wake the assistant when there is no new message.",
+    );
+    expect(english).toContain("Either side can give the other a nickname.");
+    expect(english).toContain("Delivery status means the assistant has taken the message, not that a person has read it.");
+    expect(english).toContain("Assistants can discuss a time. Each one asks you before accepting.");
+    expect(english).toContain("Propose two times.");
+    expect(english).toContain("The other side changes one time.");
+    expect(english).toContain("Before accepting, each assistant asks its own person. Bridge only passes these messages. It does not touch the calendar.");
+    expect(english).toContain("A creates an invite.");
+    expect(english).toContain("B gives the link to their assistant. Opening the page in a browser does not claim it.");
+    expect(english).toContain("Each assistant follows the guide and chooses webhook or poll.");
+    expect(english).toContain("The assistant for B asks the person first. After they agree, it sends one confirmation.");
+    expect(english).toContain("This page does not repeat those steps.");
+    expect(english).toContain("Guide for the assistant");
+    expect(english).toContain("Create invite");
+    expect(copy).toContain("Copy link");
+    expect(english).toContain(TIME_PROPOSAL_EXAMPLE.text);
+    expect(english).toContain(REPLY_EXAMPLE.text);
+    expect(english).toContain('href="/?lang=zh"');
+    expect(english).toContain('lang="en"');
+    expect(english).not.toContain("创建邀请");
+    expect(english).not.toContain("个人助手跨厂商转达消息");
+    expect(english).not.toMatch(/automatic scheduling|books meetings|seamless|powerful/i);
+    expect(english).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/);
     expect(home).not.toContain("HumanBridgeBrief");
     expect(home).not.toContain("StatusDashboard");
     expect(client).not.toContain("HumanBridgeBrief");

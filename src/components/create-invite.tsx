@@ -1,13 +1,22 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { zhInviteCopy, type InviteCopy } from "@/lib/invite-copy";
 
 type InviteResult = {
   url: string;
   expiresAt: string;
 };
 
-export function CreateInvite({ aside }: { aside?: ReactNode }) {
+export function CreateInvite({
+  aside,
+  copy = zhInviteCopy,
+  variant = "default",
+}: {
+  aside?: ReactNode;
+  copy?: InviteCopy;
+  variant?: "default" | "hero";
+}) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<InviteResult | null>(null);
@@ -43,19 +52,19 @@ export function CreateInvite({ aside }: { aside?: ReactNode }) {
       }
       if (!response.ok) {
         setResult(null);
-        setError(messageFor(response.status, errorMessage(payload)));
+        setError(messageFor(response.status, errorMessage(payload), copy));
         return;
       }
       const invite = readInvite(payload);
       if (!invite) {
         setResult(null);
-        setError("创建邀请失败，请稍后再试。");
+        setError(copy.failed);
         return;
       }
       setResult({ url: invite.url, expiresAt: invite.expiresAt });
     } catch {
       setResult(null);
-      setError("网络出错了，请再试一次。");
+      setError(copy.network);
     } finally {
       setPending(false);
     }
@@ -71,7 +80,7 @@ export function CreateInvite({ aside }: { aside?: ReactNode }) {
       copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
     } catch {
       setCopied(false);
-      setCopyHint("请长按上面的链接复制。");
+      setCopyHint(copy.copyFallback);
     }
   }
 
@@ -83,13 +92,23 @@ export function CreateInvite({ aside }: { aside?: ReactNode }) {
             {error}
           </p>
         ) : null}
-        <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:gap-8">
+        <div
+          className={
+            variant === "hero"
+              ? "flex flex-col items-start gap-4 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-8 sm:gap-y-3"
+              : "flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:gap-8"
+          }
+        >
           <button
             type="submit"
             disabled={pending}
-            className="inline-flex min-h-11 w-full items-center justify-center bg-[var(--accent)] px-5 py-3 text-base text-[var(--background)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-60 sm:w-auto"
+            className={
+              variant === "hero"
+                ? "inline-flex min-h-11 items-center justify-center rounded-full bg-[var(--accent)] px-6 py-3 text-base text-[var(--background)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-60"
+                : "inline-flex min-h-11 w-full items-center justify-center bg-[var(--accent)] px-5 py-3 text-base text-[var(--background)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-60 sm:w-auto"
+            }
           >
-            {pending ? "正在创建…" : "创建邀请"}
+            {pending ? copy.pending : copy.submit}
           </button>
           {aside}
         </div>
@@ -103,11 +122,13 @@ export function CreateInvite({ aside }: { aside?: ReactNode }) {
             onClick={onCopy}
             className="inline-flex min-h-11 items-center text-base text-[var(--accent)] underline decoration-[var(--line)] underline-offset-4 hover:decoration-[var(--accent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
           >
-            {copied ? "已复制" : "复制链接"}
+            {copied ? copy.copied : copy.copy}
           </button>
           {copyHint ? <p className="text-base text-[var(--muted)]">{copyHint}</p> : null}
           {result.expiresAt ? (
-            <p className="text-base text-[var(--muted)]">有效期至 {formatExpiry(result.expiresAt)}</p>
+            <p className="text-base text-[var(--muted)]">
+              {copy.expires.replace("{date}", formatExpiry(result.expiresAt, copy.dateLocale))}
+            </p>
           ) : null}
         </div>
       ) : null}
@@ -134,28 +155,19 @@ function errorMessage(payload: unknown): string | null {
   return typeof message === "string" ? message : null;
 }
 
-const SAFE_SERVER_MESSAGES = new Set([
-  "对方称呼请写成一段短文字。",
-  "对方称呼请控制在 40 个字以内。",
-  "对方称呼里不能有控制字符。",
-  "对方称呼不能包含服务器口令。",
-  "请求里不能包含服务器口令。",
-  "请求太大。",
-  "请求格式不对。",
-  "服务器上的助手编号无效，暂时不能创建邀请。",
-]);
-
-function messageFor(status: number, serverMessage: string | null): string {
-  if (status === 401) return "还不能创建邀请：服务器还没有配置口令。";
-  if (status === 429) return "创建太频繁，请过一会儿再试。";
-  if (status === 404) return "找不到用来发邀请的助手。";
-  if (status === 503 || status >= 500) return "服务暂时不可用，请稍后再试。";
-  if (serverMessage && SAFE_SERVER_MESSAGES.has(serverMessage)) return serverMessage;
-  return "创建邀请失败，请稍后再试。";
+function messageFor(status: number, serverMessage: string | null, copy: InviteCopy): string {
+  if (status === 401) return copy.unauthorized;
+  if (status === 429) return copy.rateLimited;
+  if (status === 404) return copy.missingAgent;
+  if (status === 503 || status >= 500) return copy.unavailable;
+  if (serverMessage && Object.prototype.hasOwnProperty.call(copy.serverMessages, serverMessage)) {
+    return copy.serverMessages[serverMessage];
+  }
+  return copy.failed;
 }
 
-function formatExpiry(value: string): string {
+function formatExpiry(value: string, locale: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString();
+  return date.toLocaleString(locale);
 }
