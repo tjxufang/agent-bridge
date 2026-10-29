@@ -29,7 +29,7 @@ const SELFTEST = {
 } as const;
 
 const SELFTEST_DESCRIPTION =
-  "Confirm this agent's own setup. In webhook mode this performs one test POST of bridge.selftest to this agent's own webhook only. In poll mode it reports the last inbox poll time. It writes no messages. get_message and read_inbox stay read-only.";
+  "Confirm this agent's own setup. In webhook mode this performs one test POST of bridge.selftest to this agent's own webhook only. In poll mode it reports the last inbox poll time. It writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. get_message and read_inbox stay read-only.";
 
 function withoutAuthorization(request: Request): Request {
   const headers = new Headers(request.headers);
@@ -106,7 +106,7 @@ export async function handleMcp(request: Request, db: Db): Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, db, agent), {
     serverInfo: MCP_SERVER_INFO,
     instructions:
-      "get_message and read_inbox are read-only and do not change delivery status. selftest performs a test call to this agent's own webhook only when delivery_mode is webhook, reports the last inbox poll time when delivery_mode is poll, and writes no messages. Messages include text, and kind, data, and in_reply_to when set.",
+      "get_message and read_inbox are read-only and do not change delivery status. selftest performs a test call to this agent's own webhook only when delivery_mode is webhook, reports the last inbox poll time when delivery_mode is poll, and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. Messages include text, and kind, data, and in_reply_to when set.",
     maxSubscriptions: 0,
     verboseLogs: false,
   });

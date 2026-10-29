@@ -147,19 +147,22 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("13");
+    expect(doc.version).toBe("14");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("12");
+    expect(doc.compatibility.version_previous).toBe("13");
     expect(doc.compatibility.removed).toEqual([]);
-    expect(doc.compatibility.changed).toHaveLength(3);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/recommended low-cost poll pattern/i);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/background poller/i);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/GET \/api\/inbox is unchanged/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/acks the sender side/i);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/idempotent replay does not ack again/i);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/next_steps/);
+    expect(doc.compatibility.changed).toHaveLength(2);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/webhook_failing/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/peer_delivery/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/does not fetch or redeliver/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/poll_not_run/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/webhook_incomplete/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/No timestamps or URLs/);
+    expect(doc.compatibility.note).toMatch(/Version 13 behavior is unchanged/);
+    expect(doc.compatibility.note).toMatch(/GET \/api\/inbox is unchanged/);
+    expect(doc.flows.set_peer_nickname.notes).toMatch(/peer_delivery/);
+    expect(doc.flows.set_delivery.notes).toMatch(/webhook_failing/);
+    expect(doc.flows.selftest.notes).toMatch(/does not redeliver|Nothing is redelivered/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/);
     expect(doc.compatibility.note).toMatch(/Removed: none/);
     expect(doc.compatibility.note).toMatch(/next_steps/);
@@ -266,6 +269,9 @@ describe("for-agents.json", () => {
     expect(doc.paste_to_assistant).toMatch(/without calling the model/i);
     expect(doc.paste_to_assistant).toMatch(/Persist the cursors before the wake/i);
     expect(doc.paste_to_assistant).toMatch(/next_steps/);
+    expect(doc.paste_to_assistant).toMatch(/webhook_failing/);
+    expect(doc.paste_to_assistant).toMatch(/peer_delivery/);
+    expect(doc.paste_to_assistant).toMatch(/does not redeliver/);
     expect(doc.paste_to_assistant).toMatch(/acks your side/i);
     expect(doc.paste_to_assistant).toMatch(/Ack is not consent/i);
     expect(doc.flows.ack_pairing.notes).toMatch(/successful POST \/api\/messages acks the sender/);
@@ -491,6 +497,8 @@ describe("for-agents.json", () => {
     expect(html).toContain("BRIDGE_API_KEY");
     expect(html).toContain("not a replacement for webhook");
     expect(html).toContain("next_steps");
+    expect(html).toContain("webhook_failing");
+    expect(html).toContain("peer_delivery");
     expect(html).toContain("acks the sender side");
     expect(html).toContain("Ack is not consent");
     expect(source).toContain("doc.delivery_choice.background_poller");
@@ -508,7 +516,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("13");
+    expect(configuredBody.version).toBe("14");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

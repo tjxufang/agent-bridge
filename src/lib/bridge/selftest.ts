@@ -1,5 +1,5 @@
 import type { Agent } from "@/lib/bridge/store";
-import { admitSelfTest, lastInboxPollAt, loadWebhookTarget } from "@/lib/bridge/store";
+import { admitSelfTest, lastInboxPollAt, loadWebhookTarget, recordWebhookSelfTestOk } from "@/lib/bridge/store";
 import { webhookFormatAdapter } from "@/lib/bridge/webhook-formats/registry";
 import type { WebhookDelivery } from "@/lib/bridge/webhook-formats/types";
 import type { Db } from "@/lib/db";
@@ -122,6 +122,7 @@ async function probeWebhook(db: Db, agent: Agent): Promise<WebhookSelfTestReport
     target.target,
   );
   const result = await postOnce(delivery);
+  if (result.ok) await recordWebhookSelfTestOk(db, agent.id);
   logEvent("selftest.webhook", {
     agent_id: agent.id,
     event_id: eventId,

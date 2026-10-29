@@ -1,4 +1,5 @@
 import type { Db, Row } from "@/lib/db";
+import type { DeliveryFacts } from "@/lib/bridge/delivery-state";
 import { webhookFormatAdapter, webhookFormatOrStandard } from "@/lib/bridge/webhook-formats/registry";
 import type { WebhookFormat } from "@/lib/bridge/webhook-formats/types";
 
@@ -41,6 +42,8 @@ export type Pairing = {
     vendor: string | null;
     deliveryMode: DeliveryMode;
   };
+  /** Inputs for peer_delivery. Not part of the JSON body. */
+  peerFacts: DeliveryFacts;
 };
 
 export type Delivery = {
@@ -457,7 +460,37 @@ function mapPairing(row: Row, viewerId: string): Pairing {
       vendor: row.peer_vendor == null ? null : asString(row.peer_vendor),
       deliveryMode: asMode(row.peer_delivery_mode),
     },
+    peerFacts: {
+      deliveryMode: asMode(row.peer_delivery_mode),
+      webhookConfigured: asBool(row.peer_webhook_configured),
+      lastInboxPollAt: asIso(row.peer_last_inbox_poll_at),
+      evidence: {
+        failedAt: asIso(row.peer_failed_at),
+        failureReason: null,
+        deliveredAt: asIso(row.peer_delivered_at),
+        selftestOkAt: asIso(row.peer_last_selftest_ok_at),
+      },
+    },
   };
+}
+
+/** Newest failed row and newest delivered row for one agent. Alias is a fixed column, not input. */
+function outboxEvidenceJoin(agentIdExpr: "a.id" | "peer.id", prefix: "" | "peer_"): string {
+  return `
+  LEFT JOIN LATERAL (
+    SELECT COALESCE(o.last_attempt_at, o.created_at) AS failed_at, o.last_error
+    FROM webhook_outbox o
+    WHERE o.agent_id = ${agentIdExpr}
+      AND o.status = 'failed'
+    ORDER BY COALESCE(o.last_attempt_at, o.created_at) DESC, o.id DESC
+    LIMIT 1
+  ) ${prefix}fail ON true
+  LEFT JOIN LATERAL (
+    SELECT max(COALESCE(o.delivered_at, o.last_attempt_at, o.created_at)) AS delivered_at
+    FROM webhook_outbox o
+    WHERE o.agent_id = ${agentIdExpr}
+      AND o.status = 'delivered'
+  ) ${prefix}ok ON true`;
 }
 
 const PAIRING_SELECT = `
@@ -469,10 +502,16 @@ const PAIRING_SELECT = `
     peer.id AS peer_id,
     peer.label AS peer_label,
     peer.vendor AS peer_vendor,
-    peer.delivery_mode AS peer_delivery_mode
+    peer.delivery_mode AS peer_delivery_mode,
+    (peer.webhook_url IS NOT NULL AND peer.webhook_url <> '' AND peer.webhook_auth IS NOT NULL) AS peer_webhook_configured,
+    peer.last_inbox_poll_at AS peer_last_inbox_poll_at,
+    peer.last_selftest_ok_at AS peer_last_selftest_ok_at,
+    peer_fail.failed_at AS peer_failed_at,
+    peer_ok.delivered_at AS peer_delivered_at
   FROM pairings p
   JOIN agents peer
     ON peer.id = CASE WHEN p.agent_a_id = $1 THEN p.agent_b_id ELSE p.agent_a_id END
+  ${outboxEvidenceJoin("peer.id", "peer_")}
 `;
 
 export async function listPairings(db: Db, agentId: string): Promise<Pairing[]> {
@@ -869,6 +908,39 @@ export async function sendMessage(
 export async function lastInboxPollAt(db: Db, agentId: string): Promise<string | null> {
   const rows = await db.query(`SELECT last_inbox_poll_at FROM agents WHERE id = $1`, [agentId]);
   return asIso(rows[0]?.last_inbox_poll_at);
+}
+
+/** Facts for next_steps. failureReason is the raw outbox string; callers must sanitize it. */
+export async function deliveryFactsForAgent(db: Db, agent: Agent): Promise<DeliveryFacts> {
+  const rows = await db.query(
+    `SELECT
+       a.last_inbox_poll_at,
+       a.last_selftest_ok_at,
+       fail.failed_at,
+       fail.last_error,
+       ok.delivered_at
+     FROM agents a
+     ${outboxEvidenceJoin("a.id", "")}
+     WHERE a.id = $1`,
+    [agent.id],
+  );
+  const row = rows[0];
+  return {
+    deliveryMode: agent.deliveryMode,
+    webhookConfigured: Boolean(agent.webhookUrl) && agent.webhookAuthSet,
+    lastInboxPollAt: asIso(row?.last_inbox_poll_at),
+    evidence: {
+      failedAt: asIso(row?.failed_at),
+      failureReason: row?.last_error == null ? null : asString(row.last_error),
+      deliveredAt: asIso(row?.delivered_at),
+      selftestOkAt: asIso(row?.last_selftest_ok_at),
+    },
+  };
+}
+
+/** Successful webhook selftest only. Does not touch the outbox or messages. */
+export async function recordWebhookSelfTestOk(db: Db, agentId: string): Promise<void> {
+  await db.query(`UPDATE agents SET last_selftest_ok_at = now() WHERE id = $1`, [agentId]);
 }
 
 export type LoadedWebhookTarget = {
