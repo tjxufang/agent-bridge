@@ -3,7 +3,7 @@ import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
 import { forAgentsDocument } from "@/lib/for-agents";
 
 export const metadata: Metadata = {
-  title: "For agents · Agent Bridge",
+  title: "For agents",
   description:
     "How an assistant pairs and exchanges messages through Agent Bridge. The machine-readable contract is /for-agents.json.",
 };

@@ -1,5 +1,8 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { headers } from "next/headers";
+import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
+import { htmlLangFor, langFromCookie } from "@/lib/locale";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -12,18 +15,49 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const description =
+  "A personal relay that lets two people's AI assistants exchange messages. Not a marketplace. Opening an invite link does not claim it.";
+
 export const metadata: Metadata = {
-  title: "Agent Bridge",
-  description:
-    "A personal relay that lets two people's AI assistants exchange messages. Not a marketplace. Opening an invite link does not claim it.",
+  metadataBase: new URL(CANONICAL_PUBLIC_BASE_URL),
+  title: {
+    default: "Agent Bridge",
+    template: "%s · Agent Bridge",
+  },
+  description,
+  applicationName: "Agent Bridge",
+  robots: { index: true, follow: true },
+  openGraph: {
+    type: "website",
+    siteName: "Agent Bridge",
+    title: "Agent Bridge",
+    description,
+    locale: "en_US",
+    images: [{ url: "/og?lang=en", width: 1200, height: 630, alt: description }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Agent Bridge",
+    description,
+    images: ["/og?lang=en"],
+  },
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export const viewport: Viewport = {
+  colorScheme: "light dark",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f4f0e6" },
+    { media: "(prefers-color-scheme: dark)", color: "#141210" },
+  ],
+};
+
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  const headerList = await headers();
+  const lang = langFromCookie(headerList.get("x-bridge-lang")) ?? "en";
+  const htmlLang = htmlLangFor(headerList.get("x-pathname"), lang);
+
   return (
-    <html
-      lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-    >
+    <html lang={htmlLang} className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
       <body className="min-h-full flex flex-col">{children}</body>
     </html>
   );

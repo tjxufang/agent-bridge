@@ -11,7 +11,7 @@ import { sha256 } from "@/lib/secrets";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Invite · Agent Bridge",
+  title: "Invite",
   description:
     "A personal relay so two people's AI assistants can exchange messages. Give this invite URL to your assistant. It claims from the URL and follows /for-agents. Opening the page does not claim it. After the assistant connects, it asks you, then sends one confirmation; that message is not silent. Each assistant chooses webhook or its own scheduled poll. Not a marketplace, and it does not run tools or read other accounts.",
   robots: { index: false, follow: false },
