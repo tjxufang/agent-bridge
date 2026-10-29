@@ -1,8 +1,8 @@
 import { deflateSync } from "node:zlib";
 import { writeFileSync } from "node:fs";
 
-const ACCENT = [154, 52, 18];
 const CREAM = [244, 240, 230];
+const INK = [28, 25, 21];
 
 function crc32(buf) {
   let c = ~0;
@@ -42,38 +42,52 @@ function encodePng(width, height, rgba) {
   ]);
 }
 
-function coverRoundRect(px, py, cx, cy, w, h, radius) {
-  const dx = Math.abs(px - cx) - (w / 2 - radius);
-  const dy = Math.abs(py - cy) - (h / 2 - radius);
-  const dist = Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - radius;
-  return Math.max(0, Math.min(1, 0.5 - dist));
-}
-
 function coverCircle(px, py, cx, cy, radius) {
   return Math.max(0, Math.min(1, 0.5 - (Math.hypot(px - cx, py - cy) - radius)));
 }
 
-function drawIcon(size, { bleed = false } = {}) {
+function mix(a, b, t) {
+  return a * (1 - t) + b * t;
+}
+
+/**
+ * Cream disc, near-black arc, two nodes.
+ * Geometry is the 64 viewBox used by icon.svg. Tiny sizes thicken the ink
+ * so the bridge still reads at 16px.
+ */
+function drawIcon(size, { bleed = false, bold = false } = {}) {
   const rgba = Buffer.alloc(size * size * 4);
-  const scale = size / 32;
-  const center = size / 2;
+  const scale = size / 64;
+  const weight = bold ? 1.28 : 1;
+  const left = 20.5 * scale;
+  const right = 43.5 * scale;
+  const baseY = 41.5 * scale;
+  const arcR = 11.5 * scale;
+  const stroke = 6.4 * scale * weight;
+  const dot = 6.2 * scale * weight;
+  const midX = (left + right) / 2;
+
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const px = x + 0.5;
       const py = y + 0.5;
-      const tile = bleed ? 1 : coverRoundRect(px, py, center, center, size, size, 8 * scale);
-      if (tile <= 0) continue;
-      const dumbbell = Math.max(
-        coverCircle(px, py, 11 * scale, 16 * scale, 3.4 * scale),
-        coverCircle(px, py, 21 * scale, 16 * scale, 3.4 * scale),
-        coverRoundRect(px, py, 16 * scale, 16 * scale, 10 * scale, 3.4 * scale, 1.7 * scale),
-      );
-      const blend = Math.max(0, Math.min(1, dumbbell));
+      const disc = coverCircle(px, py, size / 2, size / 2, size / 2);
+      const plate = bleed ? 1 : disc;
+      if (plate <= 0) continue;
+
+      let ink = Math.max(coverCircle(px, py, left, baseY, dot), coverCircle(px, py, right, baseY, dot));
+      const dx = px - midX;
+      const dy = baseY - py;
+      const dist = Math.hypot(dx, dy);
+      if (dy >= -0.75) {
+        ink = Math.max(ink, Math.max(0, Math.min(1, 0.5 - Math.abs(dist - arcR) + stroke / 2)));
+      }
+
       const i = (y * size + x) * 4;
-      rgba[i] = Math.round(ACCENT[0] * (1 - blend) + CREAM[0] * blend);
-      rgba[i + 1] = Math.round(ACCENT[1] * (1 - blend) + CREAM[1] * blend);
-      rgba[i + 2] = Math.round(ACCENT[2] * (1 - blend) + CREAM[2] * blend);
-      rgba[i + 3] = Math.round(tile * 255);
+      rgba[i] = Math.round(mix(CREAM[0], INK[0], ink));
+      rgba[i + 1] = Math.round(mix(CREAM[1], INK[1], ink));
+      rgba[i + 2] = Math.round(mix(CREAM[2], INK[2], ink));
+      rgba[i + 3] = Math.round(plate * 255);
     }
   }
   return rgba;
@@ -103,7 +117,7 @@ function ico(images) {
 }
 
 const png32 = encodePng(32, 32, drawIcon(32));
-const png16 = encodePng(16, 16, drawIcon(16));
+const png16 = encodePng(16, 16, drawIcon(16, { bold: true }));
 const apple = encodePng(180, 180, drawIcon(180, { bleed: true }));
 
 writeFileSync("src/app/icon.png", png32);

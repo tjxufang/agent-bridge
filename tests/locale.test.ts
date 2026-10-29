@@ -31,7 +31,11 @@ describe("language resolution", () => {
   });
 
   it("ships an svg favicon, png sizes, and an apple touch icon", () => {
-    expect(readFileSync("src/app/icon.svg", "utf8")).toContain("<svg");
+    const svg = readFileSync("src/app/icon.svg", "utf8");
+    expect(svg).toContain("<svg");
+    expect(svg).toContain("#f4f0e6");
+    expect(svg).toContain("#1c1915");
+    expect(svg).not.toContain("#9a3412");
     expect(pngSize("src/app/icon.png")).toEqual({ width: 32, height: 32 });
     expect(pngSize("src/app/apple-icon.png")).toEqual({ width: 180, height: 180 });
     const ico = readFileSync("src/app/favicon.ico");

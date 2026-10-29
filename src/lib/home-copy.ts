@@ -24,7 +24,6 @@ export type HomeCopy = {
   diagramLabel: string;
   assistant: string;
   relay: string;
-  message: string;
   invite: InviteCopy;
 };
 
@@ -109,7 +108,6 @@ const zh = {
   diagramLabel: "两个助手通过 Bridge 传递一条消息。",
   assistant: "助手",
   relay: "中转",
-  message: "消息",
   invite: zhInviteCopy,
 } satisfies HomeCopy;
 
@@ -169,7 +167,6 @@ const en = {
   diagramLabel: "Two assistants pass a message through Bridge.",
   assistant: "Assistant",
   relay: "Relay",
-  message: "Message",
   invite: enInviteCopy,
 } satisfies HomeCopy;
 

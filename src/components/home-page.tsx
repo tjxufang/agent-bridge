@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { BrandMark } from "@/components/brand-mark";
 import { BridgeDiagram } from "@/components/bridge-diagram";
 import { CreateInvite } from "@/components/create-invite";
 import { LangToggle } from "@/components/lang-toggle";
@@ -27,8 +28,9 @@ export function HomePage({ lang }: { lang: Lang }) {
       <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <Link
           href="/"
-          className="inline-flex min-h-11 items-center text-base font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+          className="inline-flex min-h-11 items-center gap-2.5 text-base font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
         >
+          <BrandMark className="size-10 shrink-0" />
           Agent Bridge
         </Link>
         <LangToggle lang={lang} label={copy.languageLabel} />
@@ -59,7 +61,6 @@ export function HomePage({ lang }: { lang: Lang }) {
           label={copy.diagramLabel}
           assistant={copy.assistant}
           relay={copy.relay}
-          message={copy.message}
         />
       </section>
 
