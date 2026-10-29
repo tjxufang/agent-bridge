@@ -13,6 +13,5 @@ export const requestLang = cache(async (query: string | null): Promise<Lang> => 
   const jar = await cookies();
   return resolveLang({
     cookie: jar.get(LANG_COOKIE)?.value,
-    acceptLanguage: headerList.get("accept-language"),
   });
 });

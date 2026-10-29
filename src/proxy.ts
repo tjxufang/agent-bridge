@@ -7,7 +7,6 @@ export function proxy(request: NextRequest) {
   const lang = resolveLang({
     query: request.nextUrl.searchParams.get("lang"),
     cookie: request.cookies.get(LANG_COOKIE)?.value,
-    acceptLanguage: request.headers.get("accept-language"),
   });
 
   const requestHeaders = new Headers(request.headers);
@@ -28,7 +27,6 @@ export function proxy(request: NextRequest) {
     });
   }
 
-  response.headers.append("Vary", "Accept-Language");
   return response;
 }
 

@@ -52,8 +52,10 @@ function mix(a, b, t) {
 
 /**
  * Cream disc, near-black arc, two nodes.
- * Geometry is the 64 viewBox used by icon.svg. Tiny sizes thicken the ink
- * so the bridge still reads at 16px.
+ * Geometry matches the 64 viewBox in icon.svg and BrandMark. The ink box
+ * (arc crest to the bottom of the dots, outer edge of the left dot to the
+ * outer edge of the right dot) is centered on the disc. Tiny sizes thicken
+ * the ink so the bridge still reads at 16px, then that box is recentered.
  */
 function drawIcon(size, { bleed = false, bold = false } = {}) {
   const rgba = Buffer.alloc(size * size * 4);
@@ -61,11 +63,11 @@ function drawIcon(size, { bleed = false, bold = false } = {}) {
   const weight = bold ? 1.28 : 1;
   const left = 20.5 * scale;
   const right = 43.5 * scale;
-  const baseY = 41.5 * scale;
   const arcR = 11.5 * scale;
   const stroke = 6.4 * scale * weight;
   const dot = 6.2 * scale * weight;
   const midX = (left + right) / 2;
+  const baseY = size / 2 + (arcR + stroke / 2 - dot) / 2;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
