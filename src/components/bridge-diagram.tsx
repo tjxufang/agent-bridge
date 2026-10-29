@@ -13,7 +13,7 @@ function DiagramNode({
         className={[
           "flex h-16 w-16 items-center justify-center rounded-full border bg-[var(--card)] sm:h-20 sm:w-20",
           accent
-            ? "border-[var(--accent)] text-[var(--accent)]"
+            ? "border-[var(--foreground)] text-[var(--foreground)]"
             : "border-[var(--line)] text-[var(--foreground)]",
         ].join(" ")}
       >
@@ -30,12 +30,10 @@ export function BridgeDiagram({
   label,
   assistant,
   relay,
-  message,
 }: {
   label: string;
   assistant: string;
   relay: string;
-  message: string;
 }) {
   return (
     <figure className="w-full" aria-labelledby="bridge-diagram-title">
@@ -58,9 +56,6 @@ export function BridgeDiagram({
           <DiagramNode title="B" caption={assistant} />
         </div>
       </div>
-      <p aria-hidden="true" className="mt-8 text-center text-sm text-[var(--muted)]">
-        {message}
-      </p>
     </figure>
   );
 }

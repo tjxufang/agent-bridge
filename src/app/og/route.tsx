@@ -26,15 +26,50 @@ function Node({ label, accent }: { label: string; accent?: boolean }) {
         width: 108,
         height: 108,
         borderRadius: 54,
-        border: accent ? "3px solid #9a3412" : "3px solid #ddd4c4",
+        border: accent ? "3px solid #1c1915" : "3px solid #ddd4c4",
         background: "#fffdf8",
-        color: accent ? "#9a3412" : "#1c1915",
+        color: "#1c1915",
         alignItems: "center",
         justifyContent: "center",
         fontSize: accent ? 22 : 28,
       }}
     >
       {label}
+    </div>
+  );
+}
+
+function OgMark() {
+  return (
+    <div
+      style={{
+        display: "flex",
+        width: 72,
+        height: 72,
+        borderRadius: 36,
+        background: "#f4f0e6",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+        <div
+          style={{
+            display: "flex",
+            width: 48,
+            height: 26,
+            borderTopLeftRadius: 24,
+            borderTopRightRadius: 24,
+            borderTop: "7px solid #1c1915",
+            borderLeft: "7px solid #1c1915",
+            borderRight: "7px solid #1c1915",
+          }}
+        />
+        <div style={{ display: "flex", width: 54, justifyContent: "space-between", marginTop: -8 }}>
+          <div style={{ width: 16, height: 16, borderRadius: 8, background: "#1c1915" }} />
+          <div style={{ width: 16, height: 16, borderRadius: 8, background: "#1c1915" }} />
+        </div>
+      </div>
     </div>
   );
 }
@@ -61,7 +96,10 @@ export async function GET(request: Request) {
           fontFamily: "Bridge OG",
         }}
       >
-        <div style={{ display: "flex", fontSize: 28, color: "#9a3412" }}>Agent Bridge</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+          <OgMark />
+          <div style={{ display: "flex", fontSize: 32, color: "#1c1915" }}>Agent Bridge</div>
+        </div>
         <div style={{ display: "flex", flexDirection: "column" }}>
           <div style={{ display: "flex", fontSize: lang === "zh" ? 64 : 58, lineHeight: 1.15, maxWidth: 980 }}>
             {copy.headline}
