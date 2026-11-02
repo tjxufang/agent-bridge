@@ -164,6 +164,23 @@ export async function findAgentByApiKey(db: Db, keyHash: string): Promise<Agent 
   return rows[0] ? mapAgent(rows[0]) : null;
 }
 
+/**
+ * Swap the stored SHA-256 and return the previous hash. Callers drop the
+ * auth cache for that hash. There is no HTTP route for this.
+ */
+export async function replaceAgentApiKeyHash(db: Db, agentId: string, nextHash: string): Promise<string | null> {
+  const rows = await db.query<{ previous_hash: string }>(
+    `UPDATE agents AS a
+     SET api_key_hash = $2
+     FROM (SELECT id, api_key_hash FROM agents WHERE id = $1::uuid) AS old
+     WHERE a.id = old.id
+     RETURNING old.api_key_hash AS previous_hash`,
+    [agentId, nextHash],
+  );
+  const previous = rows[0]?.previous_hash;
+  return typeof previous === "string" && previous.length > 0 ? previous : null;
+}
+
 export async function findAgentById(db: Db, id: string): Promise<Agent | null> {
   const rows = await db.query(
     `SELECT ${AGENT_COLUMNS}
@@ -910,6 +927,20 @@ export async function lastInboxPollAt(db: Db, agentId: string): Promise<string |
   return asIso(rows[0]?.last_inbox_poll_at);
 }
 
+/** Write the poll timestamp at most once per `minIntervalSeconds`. No-op when it is already fresh. */
+export async function touchInboxPoll(db: Db, agentId: string, minIntervalSeconds: number): Promise<void> {
+  await db.query(
+    `UPDATE agents
+     SET last_inbox_poll_at = now()
+     WHERE id = $1::uuid
+       AND (
+         last_inbox_poll_at IS NULL
+         OR last_inbox_poll_at < now() - ($2::int * interval '1 second')
+       )`,
+    [agentId, minIntervalSeconds],
+  );
+}
+
 /** Facts for next_steps. failureReason is the raw outbox string; callers must sanitize it. */
 export async function deliveryFactsForAgent(db: Db, agent: Agent): Promise<DeliveryFacts> {
   const rows = await db.query(
@@ -997,15 +1028,9 @@ export async function admitSelfTest(
 export async function pollInbox(
   db: Db,
   input: { agentId: string; since: string | null; afterId: string | null; limit: number },
-): Promise<Message[]> {
+): Promise<{ messages: Message[]; markedCount: number }> {
   const rows = await db.query(
-    `WITH touch AS (
-       UPDATE agents
-       SET last_inbox_poll_at = now()
-       WHERE id = $1
-       RETURNING id
-     ),
-     picked AS (
+    `WITH picked AS (
        SELECT m.id, m.created_at
        FROM messages m
        JOIN delivery_attempts d
@@ -1075,7 +1100,7 @@ export async function pollInbox(
        COALESCE(marked.last_attempt_at, d.last_attempt_at) AS last_attempt_at,
        COALESCE(marked.last_error, d.last_error) AS last_error,
        (SELECT count(*)::int FROM enqueued) AS enqueued_count,
-       (SELECT id FROM touch) AS inbox_poll_touch
+       (marked.message_id IS NOT NULL) AS newly_delivered
      FROM picked
      JOIN messages m ON m.id = picked.id
      JOIN delivery_attempts d ON d.message_id = m.id AND d.to_agent_id = $1
@@ -1083,7 +1108,8 @@ export async function pollInbox(
      ORDER BY m.created_at ASC, m.id ASC`,
     [input.agentId, input.since, input.limit, input.afterId],
   );
-  return rows.map(mapMessage);
+  const markedCount = rows.reduce((count, row) => count + (asBool(row.newly_delivered) ? 1 : 0), 0);
+  return { messages: rows.map(mapMessage), markedCount };
 }
 
 /**

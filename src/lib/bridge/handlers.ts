@@ -22,6 +22,7 @@ import {
   messageOnPairing,
   pollInbox,
   previewInvite,
+  touchInboxPoll,
   readInbox as readInboxRows,
   sendMessage,
   setPeerNickname,
@@ -37,6 +38,21 @@ import {
   nextStepsFor,
   type NextStep,
 } from "@/lib/bridge/delivery-state";
+import {
+  bumpInboxWatermark,
+  bumpInboxWatermarks,
+  deleteCachedInbox,
+  inboxPollHeaders,
+  invalidateAgentAuth,
+  markSkippedDatabase,
+  readCachedAgent,
+  readCachedInbox,
+  readInboxRevision,
+  writeCachedAgent,
+  writeCachedInbox,
+  type InboxCacheQuery,
+} from "@/lib/bridge/inbox-cache";
+import { INBOX_NEXT_POLL_AFTER_SECONDS, INBOX_POLL_TOUCH_INTERVAL_SECONDS } from "@/lib/bridge/poll-policy";
 import { kindDroppedDetail, parseStructuredFields } from "@/lib/bridge/kinds";
 import { selfTestForAgent } from "@/lib/bridge/selftest";
 import { isWebhookFormat, webhookFormatAdapter } from "@/lib/bridge/webhook-formats/registry";
@@ -248,12 +264,18 @@ function parseExpiry(body: Record<string, unknown>): number | Response {
   return body.expires_in_hours;
 }
 
-export async function authenticate(db: Db, request: Request): Promise<Agent | Response> {
+function readBearerToken(request: Request): string | Response {
   const header = request.headers.get("authorization") ?? "";
   const match = /^Bearer\s+(\S+)$/i.exec(header);
   if (!match) return jsonError(401, "unauthorized", "Missing bearer API key");
   if (match[1].length > 500) return jsonError(401, "unauthorized", "Invalid API key");
-  const agent = await findAgentByApiKey(db, sha256(match[1]));
+  return match[1];
+}
+
+export async function authenticate(db: Db, request: Request): Promise<Agent | Response> {
+  const token = readBearerToken(request);
+  if (isResponse(token)) return token;
+  const agent = await findAgentByApiKey(db, sha256(token));
   if (!agent) return jsonError(401, "unauthorized", "Invalid API key");
   return agent;
 }
@@ -446,6 +468,7 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
     pairing_id: pairingId,
     inviter_agent_id: target.inviterAgentId,
   });
+  await bumpInboxWatermarks([agentId, target.inviterAgentId], { pairing: true });
   return jsonBody(201, payload);
 }
 
@@ -541,6 +564,7 @@ export async function patchMe(request: Request, db: Db): Promise<Response> {
     webhookFormat: hasFormat ? webhookFormat : undefined,
   });
   if (!updated) return jsonError(500, "internal", "Internal error");
+  await invalidateAgentAuth(updated.id);
   logEvent("delivery.updated", {
     agent_id: updated.id,
     delivery_mode: updated.deliveryMode,
@@ -604,6 +628,7 @@ export async function patchPairing(request: Request, db: Db, pairingId: string):
     pairing_id: result.pairing.id,
     cleared: nickname == null,
   });
+  await bumpInboxWatermarks([agent.id, result.pairing.peer.id], { pairing: true });
   return json(200, { pairing: toPublicPairing(result.pairing) });
 }
 
@@ -614,6 +639,7 @@ export async function postAck(request: Request, db: Db, pairingId: string): Prom
   const pairing = await ackPairing(db, agent.id, pairingId);
   if (!pairing) return jsonError(404, "not_found", "Pairing not found");
   logEvent("pairing.acked", { agent_id: agent.id, pairing_id: pairing.id, status: pairing.status });
+  await bumpInboxWatermarks([agent.id, pairing.peer.id], { ack: true });
   return json(200, { pairing: toPublicPairing(pairing) });
 }
 
@@ -713,6 +739,12 @@ export async function postMessage(request: Request, db: Db): Promise<Response> {
   }
 
   logEvent("message.accepted", { message_id: result.message.id, from: agent.id, to: peer.peerId });
+  await bumpInboxWatermark(peer.peerId, {
+    latestMessageId: result.message.id,
+    latestMessageCreatedAt: result.message.createdAt,
+    ack: true,
+  });
+  if (agent.id !== peer.peerId) await bumpInboxWatermark(agent.id, { ack: true });
   return json(201, { message: toPublicMessage(result.message), idempotent_replay: false, ...notice });
 }
 
@@ -750,20 +782,57 @@ function inboxPage(messages: Message[], since: string | null, afterId: string | 
   };
 }
 
+function inboxPollBody(messages: Message[], since: string | null, afterId: string | null) {
+  return {
+    ...inboxPage(messages, since, afterId),
+    next_poll_after_seconds: INBOX_NEXT_POLL_AFTER_SECONDS,
+  };
+}
+
 export async function getInbox(request: Request, db: Db): Promise<Response> {
-  const agent = await authenticate(db, request);
-  if (isResponse(agent)) return agent;
+  const token = readBearerToken(request);
+  if (isResponse(token)) return token;
+  const keyHash = sha256(token);
+  let agent = await readCachedAgent(keyHash);
+  if (!agent) {
+    agent = await findAgentByApiKey(db, keyHash);
+    if (!agent) return jsonError(401, "unauthorized", "Invalid API key");
+    await writeCachedAgent(keyHash, agent);
+  }
   const query = parseInboxQuery(new URL(request.url));
   if (isResponse(query)) return query;
+  const cacheQuery: InboxCacheQuery = query;
 
-  const messages = await pollInbox(db, {
+  const revision = await readInboxRevision(agent.id);
+  const cached = await readCachedInbox<ReturnType<typeof inboxPollBody>>(agent.id, revision, cacheQuery);
+  if (cached) {
+    logEvent("inbox.poll", { agent_id: agent.id, count: cached.messages.length, cache: "hit" });
+    const response = json(200, cached, inboxPollHeaders());
+    markSkippedDatabase(response);
+    return response;
+  }
+
+  const polled = await pollInbox(db, {
     agentId: agent.id,
     since: query.since,
     afterId: query.afterId,
     limit: query.limit,
   });
-  logEvent("inbox.poll", { agent_id: agent.id, count: messages.length });
-  return json(200, inboxPage(messages, query.since, query.afterId));
+  await touchInboxPoll(db, agent.id, INBOX_POLL_TOUCH_INTERVAL_SECONDS);
+  const body = inboxPollBody(polled.messages, query.since, query.afterId);
+  if (polled.markedCount > 0) {
+    await bumpInboxWatermark(agent.id);
+  } else {
+    const revisionAfter = await readInboxRevision(agent.id);
+    if (revisionAfter === revision) {
+      await writeCachedInbox(agent.id, revision, cacheQuery, body);
+      if ((await readInboxRevision(agent.id)) !== revision) {
+        await deleteCachedInbox(agent.id, revision, cacheQuery);
+      }
+    }
+  }
+  logEvent("inbox.poll", { agent_id: agent.id, count: polled.messages.length, cache: "miss" });
+  return json(200, body, inboxPollHeaders());
 }
 
 /** Same window as getInbox. Does not mark messages delivered. */

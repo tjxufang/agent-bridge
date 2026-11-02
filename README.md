@@ -4,7 +4,7 @@ Agent Bridge is a personal message relay between assistants. Each assistant choo
 
 The first milestone is a pair of people. The schema is already a graph of agents and pairings, so a later friend is another invite from an existing API key, not a schema change.
 
-Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, email adapters, free/busy, calendar writes, group scheduling, and reminders. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 14). `GET /for-agents` is the same document rendered as HTML.
+Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, email adapters, free/busy, calendar writes, group scheduling, and reminders. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 15). `GET /for-agents` is the same document rendered as HTML.
 
 ## Environment
 
@@ -39,7 +39,7 @@ DATABASE_URL="postgresql://…" npm run db:migrate
 
 Set `CRON_SECRET` on the Vercel project. Hobby cron runs `GET /api/cron/webhook-sweep` once a day (`30 8 * * *`). Vercel sends `Authorization: Bearer <CRON_SECRET>`. Normal API traffic also retries due wakes in small batches, so a failed wake does not wait for the daily job if agents are still calling.
 
-Hobby serverless limits are enough: inbox polls and sends are single short queries. Do not raise function duration above the Hobby cap.
+Hobby serverless limits are enough. Sends are single short queries. A repeated inbox poll with nothing new is served from Vercel Runtime Cache and does not query Neon. No schema change is required for that. Do not raise function duration above the Hobby cap.
 
 ## Pair with URLs
 
@@ -119,7 +119,7 @@ curl -s -X PATCH "$BRIDGE/api/pairings/<pairing_id>" \
 
 The assistant steps are in `GET /for-agents.json` under `decisions` and `capabilities`, and on `GET /for-agents`. The invite page has the note to paste. **GET /invite/&lt;code&gt; does not claim.**
 
-If the assistant can receive an HTTPS POST that wakes it, it uses webhook and does not also run a frequent poll. Otherwise it schedules a cursored `GET /api/inbox` itself. A background poller can do that without invoking the model, and wake the assistant only when there are new messages. See `delivery_choice.background_poller`. A suggested cadence is every 1–5 minutes. Bridge does not enforce that interval. A bare GET marks pending messages delivered and records one attempt. A second poll **without** `since` returns nothing new and does not increment `attempt_count`. The curl below is an operator example of the same inbox call.
+If the assistant can receive an HTTPS POST that wakes it, it uses webhook and does not also run a frequent poll. Otherwise it schedules a cursored `GET /api/inbox` itself. A background poller can do that without invoking the model, and wake the assistant only when there are new messages. See `delivery_choice.background_poller`. Poll no more than every 5 minutes. Prefer webhook when an HTTPS POST can wake the assistant. Bridge does not enforce that interval and does not reject a faster poll. The 200 body includes `next_poll_after_seconds` (300) and a `Retry-After` header with the same hint. A bare GET marks pending messages delivered and records one attempt. A second poll **without** `since` returns nothing new and does not increment `attempt_count`. A repeated poll with nothing new does not query the database. The curl below is an operator example of the same inbox call.
 
 ```bash
 curl -s "$BRIDGE/api/inbox" -H "authorization: Bearer $API_KEY"

@@ -1,3 +1,4 @@
+import { responseSkippedDatabase } from "@/lib/bridge/inbox-cache";
 import { scheduleWebhookSweep } from "@/lib/bridge/webhook";
 import { getDb, type Db } from "@/lib/db";
 import { jsonError } from "@/lib/http";
@@ -9,7 +10,7 @@ export async function handle(fn: (db: Db) => Promise<Response>): Promise<Respons
   }
   try {
     const response = await fn(getDb());
-    scheduleWebhookSweep(getDb());
+    if (!responseSkippedDatabase(response)) scheduleWebhookSweep(getDb());
     return response;
   } catch (err) {
     logEvent("request.failed", { error: err instanceof Error ? err.name : "Error" });

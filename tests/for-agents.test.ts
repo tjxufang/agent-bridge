@@ -147,19 +147,21 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("14");
+    expect(doc.version).toBe("15");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("13");
+    expect(doc.compatibility.version_previous).toBe("14");
     expect(doc.compatibility.removed).toEqual([]);
     expect(doc.compatibility.changed).toHaveLength(2);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/webhook_failing/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/peer_delivery/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/does not fetch or redeliver/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/poll_not_run/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/webhook_incomplete/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/No timestamps or URLs/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/next_poll_after_seconds/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/no more than every 5 minutes/i);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/Prefer webhook if you can receive an HTTPS POST/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/does not answer 429/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/last_inbox_poll_at moves at most once every 30 minutes/);
+    expect(doc.compatibility.changed.join("\n")).not.toMatch(/\b(Neon|Vercel|Redis)\b/);
+    expect(doc.compatibility.note).toMatch(/webhook_failing/);
+    expect(doc.compatibility.note).toMatch(/peer_delivery/);
+    expect(doc.compatibility.note).toMatch(/do not fetch or redeliver/);
     expect(doc.compatibility.note).toMatch(/Version 13 behavior is unchanged/);
-    expect(doc.compatibility.note).toMatch(/GET \/api\/inbox is unchanged/);
     expect(doc.flows.set_peer_nickname.notes).toMatch(/peer_delivery/);
     expect(doc.flows.set_delivery.notes).toMatch(/webhook_failing/);
     expect(doc.flows.selftest.notes).toMatch(/does not redeliver|Nothing is redelivered/);
@@ -248,8 +250,10 @@ describe("for-agents.json", () => {
     expect(pollerHow).toMatch(/since and after/);
     expect(pollerHow).toMatch(/bare GET/);
     expect(pollerHow).toMatch(/Persist next_since and next_after before you wake/i);
-    expect(pollerHow).toMatch(/1–5 minutes/);
+    expect(pollerHow).toMatch(/no more than every 5 minutes/i);
+    expect(pollerHow).toMatch(/Prefer webhook if you can receive an HTTPS POST/);
     expect(pollerHow).toMatch(/does not enforce/i);
+    expect(pollerHow).toMatch(/does not reject a faster GET/i);
     expect(pollerHow).toMatch(/Do not put it in chat or in logs/i);
     expect(pollerHow).toMatch(/does not run tools/i);
     expect(poller.caveat).toMatch(/stops when that session or container ends/i);
@@ -283,10 +287,15 @@ describe("for-agents.json", () => {
     expect(doc.scheduled_inbox_poll.required).toBe(false);
     expect(doc.scheduled_inbox_poll.required_for_poll).toBe(true);
     expect(doc.scheduled_inbox_poll.suggested_cadence).toEqual({
-      every: "1–5 minutes",
-      suggested_default: "2 minutes",
+      every: "5 minutes",
+      suggested_default: "5 minutes",
       enforced: false,
     });
+    expect(doc.scheduled_inbox_poll.next_poll_after_seconds).toBe(300);
+    expect(doc.scheduled_inbox_poll.cursor.next_poll_after_seconds).toMatch(/Retry-After/);
+    expect(doc.scheduled_inbox_poll.cursor.next_poll_after_seconds).toMatch(/does not answer 429/);
+    expect(doc.flows.poll_inbox.notes).toMatch(/next_poll_after_seconds/);
+    expect(doc.flows.poll_inbox.notes).toMatch(/does not answer 429/);
     expect(doc.scheduled_inbox_poll).not.toHaveProperty("vendor_howto");
     expect(doc.scheduled_inbox_poll.cursor.bare_get_consumes_pending).toMatch(/consumes pending|marks each one delivered/i);
     expect(doc.flows.poll_inbox.notes).toMatch(/bare GET/);
@@ -516,7 +525,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("14");
+    expect(configuredBody.version).toBe("15");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

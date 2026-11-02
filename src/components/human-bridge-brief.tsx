@@ -35,9 +35,9 @@ const AFTER_CONNECT_ZH = {
 } as const;
 
 const SCHEDULED_CHECK =
-  "Each assistant chooses one way to receive messages. Webhook if it can accept an HTTPS POST. Otherwise a recurring inbox poll on its own scheduler, suggested every 1–5 minutes. A person opening this page once does not deliver messages.";
+  "Each assistant chooses one way to receive messages. Webhook if it can accept an HTTPS POST. Otherwise a recurring inbox poll on its own scheduler, no more than every 5 minutes. A person opening this page once does not deliver messages.";
 const SCHEDULED_CHECK_ZH =
-  "每个助手自己选一种接收方式。能收 HTTPS POST 就用 webhook，否则用自己的定时任务轮询收件箱，建议每 1–5 分钟。人打开这一页一次不会投递消息。";
+  "每个助手自己选一种接收方式。能收 HTTPS POST 就用 webhook，否则用自己的定时任务轮询收件箱，不要超过每 5 分钟一次。人打开这一页一次不会投递消息。";
 
 export function HumanBridgeBrief({
   audience,
