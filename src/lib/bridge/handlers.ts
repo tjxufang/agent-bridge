@@ -12,12 +12,12 @@ import {
   countAgents,
   createAgentAndInvite,
   createInvite,
+  deliveryFactsForAgent,
   findAgentByApiKey,
   findPeer,
   getMessage,
   getPairing,
   inviteClaimTarget,
-  lastInboxPollAt,
   listPairings,
   messageOnPairing,
   pollInbox,
@@ -31,6 +31,12 @@ import {
   type Message,
   type Pairing,
 } from "@/lib/bridge/store";
+import {
+  EMPTY_WEBHOOK_EVIDENCE,
+  deliveryHealth,
+  nextStepsFor,
+  type NextStep,
+} from "@/lib/bridge/delivery-state";
 import { kindDroppedDetail, parseStructuredFields } from "@/lib/bridge/kinds";
 import { selfTestForAgent } from "@/lib/bridge/selftest";
 import { isWebhookFormat, webhookFormatAdapter } from "@/lib/bridge/webhook-formats/registry";
@@ -95,7 +101,7 @@ function toPublicDelivery(delivery: Delivery) {
 }
 
 function toPublicPairing(pairing: Pairing) {
-  return {
+  const body = {
     id: pairing.id,
     status: pairing.status,
     you_acked: pairing.youAcked,
@@ -111,32 +117,8 @@ function toPublicPairing(pairing: Pairing) {
       delivery_mode: pairing.peer.deliveryMode,
     },
   };
-}
-
-type NextStep = { code: "poll_not_run" | "webhook_incomplete"; detail: string };
-
-const POLL_NOT_RUN_DETAIL =
-  "Schedule a cursored GET /api/inbox, or the background poller, or switch to webhook. Then POST /api/selftest.";
-const WEBHOOK_INCOMPLETE_DETAIL =
-  "PATCH /api/me with webhook_url and webhook_auth, or switch to poll and schedule a cursored GET /api/inbox. Then POST /api/selftest.";
-
-/** Empty when delivery can already receive. Omitted from the response in that case. */
-function deliveryNextSteps(input: {
-  deliveryMode: "poll" | "webhook";
-  webhookUrl: string | null;
-  webhookAuthSet: boolean;
-  lastInboxPollAt: string | null;
-}): NextStep[] {
-  if (input.deliveryMode === "webhook") {
-    if (!input.webhookUrl || !input.webhookAuthSet) {
-      return [{ code: "webhook_incomplete", detail: WEBHOOK_INCOMPLETE_DETAIL }];
-    }
-    return [];
-  }
-  if (input.lastInboxPollAt == null) {
-    return [{ code: "poll_not_run", detail: POLL_NOT_RUN_DETAIL }];
-  }
-  return [];
+  if (pairing.status !== "paired") return body;
+  return { ...body, peer_delivery: deliveryHealth(pairing.peerFacts) };
 }
 
 function withNextSteps<T extends Record<string, unknown>>(body: T, steps: NextStep[]): T & { next_steps?: NextStep[] } {
@@ -330,7 +312,7 @@ export async function postInvite(request: Request, db: Db): Promise<Response> {
     const stored = await findAgentByApiKey(db, apiKey.hash);
     if (!stored) return jsonError(500, "internal", "Internal error");
     logEvent("invite.created", { agent_id: stored.id, bootstrap: true });
-    const polledAt = await lastInboxPollAt(db, stored.id);
+    const facts = await deliveryFactsForAgent(db, stored);
     return json(
       201,
       withNextSteps(
@@ -338,12 +320,7 @@ export async function postInvite(request: Request, db: Db): Promise<Response> {
           invite: invitePayload(request, code.raw, created.expiresAt),
           agent: toPublicAgent(stored, apiKey.raw),
         },
-        deliveryNextSteps({
-          deliveryMode: stored.deliveryMode,
-          webhookUrl: stored.webhookUrl,
-          webhookAuthSet: stored.webhookAuthSet,
-          lastInboxPollAt: polledAt,
-        }),
+        nextStepsFor(facts),
       ),
     );
   }
@@ -416,11 +393,11 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
           peer: { id: target.inviterAgentId, label: target.inviterLabel },
         },
       },
-      deliveryNextSteps({
+      nextStepsFor({
         deliveryMode: fields.deliveryMode,
-        webhookUrl: fields.webhookUrl,
-        webhookAuthSet: false,
+        webhookConfigured: false,
         lastInboxPollAt: null,
+        evidence: EMPTY_WEBHOOK_EVIDENCE,
       }),
     ),
   );
@@ -491,19 +468,8 @@ export async function getInvite(db: Db, code: string): Promise<Response> {
 export async function getMe(request: Request, db: Db): Promise<Response> {
   const agent = await authenticate(db, request);
   if (isResponse(agent)) return agent;
-  const polledAt = await lastInboxPollAt(db, agent.id);
-  return json(
-    200,
-    withNextSteps(
-      { agent: toPublicAgent(agent) },
-      deliveryNextSteps({
-        deliveryMode: agent.deliveryMode,
-        webhookUrl: agent.webhookUrl,
-        webhookAuthSet: agent.webhookAuthSet,
-        lastInboxPollAt: polledAt,
-      }),
-    ),
-  );
+  const facts = await deliveryFactsForAgent(db, agent);
+  return json(200, withNextSteps({ agent: toPublicAgent(agent) }, nextStepsFor(facts)));
 }
 
 export async function patchMe(request: Request, db: Db): Promise<Response> {
