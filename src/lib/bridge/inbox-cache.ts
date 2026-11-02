@@ -20,7 +20,9 @@ import { replaceAgentApiKeyHash, type Agent } from "@/lib/bridge/store";
  * An in-flight poll in another region can still store a page it read before
  * the commit. A second `expireTag` runs after the response (about 1s later)
  * to drop that page. If that follow-up cannot run, the stale page lives until
- * its TTL (24h). Cache errors skip the cache and use Neon.
+ * its TTL (1 hour). Auth entries, inbox pages, and watermarks all use that
+ * same cap, so a stale cached key is bounded the same way. Cache errors skip
+ * the cache and use Neon.
  *
  * Hobby shares one Runtime Cache across the team's projects, so keys use the
  * `agent-bridge` namespace and tags use the same prefix. Raw API keys are
@@ -30,9 +32,9 @@ import { replaceAgentApiKeyHash, type Agent } from "@/lib/bridge/store";
  */
 
 const NAMESPACE = "agent-bridge";
-const RESPONSE_TTL_SECONDS = 24 * 60 * 60;
-const WATERMARK_TTL_SECONDS = 7 * 24 * 60 * 60;
-const AUTH_TTL_SECONDS = 24 * 60 * 60;
+
+/** Auth entries, inbox pages, and watermarks. Worst-case stale key or page. */
+export const RUNTIME_CACHE_TTL_SECONDS = 60 * 60;
 const FOLLOW_UP_EXPIRE_MS = 1000;
 const REQUEST_CONTEXT = Symbol.for("@vercel/request-context");
 
@@ -143,7 +145,7 @@ export async function writeCachedAgent(keyHash: string, agent: Agent): Promise<v
   if (!cache) return;
   try {
     await cache.set(authKey(keyHash), agent, {
-      ttl: AUTH_TTL_SECONDS,
+      ttl: RUNTIME_CACHE_TTL_SECONDS,
       tags: [authTag(agent.id)],
       name: "agent-auth",
     });
@@ -181,7 +183,7 @@ export async function writeCachedInbox(
   if (!cache) return;
   try {
     await cache.set(pageKey(agentId, revision, query), body, {
-      ttl: RESPONSE_TTL_SECONDS,
+      ttl: RUNTIME_CACHE_TTL_SECONDS,
       tags: [inboxTag(agentId)],
       name: "inbox-poll",
     });
@@ -229,7 +231,7 @@ export async function bumpInboxWatermark(agentId: string, patch: InboxWatermarkP
       pairing: patch.pairing ? randomUUID() : (current?.pairing ?? "0"),
     };
     await cache.set(watermarkKey(agentId), next, {
-      ttl: WATERMARK_TTL_SECONDS,
+      ttl: RUNTIME_CACHE_TTL_SECONDS,
       tags: [`${NAMESPACE}:wm:${agentId}`],
       name: "inbox-watermark",
     });

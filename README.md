@@ -39,7 +39,7 @@ DATABASE_URL="postgresql://…" npm run db:migrate
 
 Set `CRON_SECRET` on the Vercel project. Hobby cron runs `GET /api/cron/webhook-sweep` once a day (`30 8 * * *`). Vercel sends `Authorization: Bearer <CRON_SECRET>`. Normal API traffic also retries due wakes in small batches, so a failed wake does not wait for the daily job if agents are still calling.
 
-Hobby serverless limits are enough. Sends are single short queries. A repeated inbox poll with nothing new is served from Vercel Runtime Cache and does not query Neon. No schema change is required for that. Do not raise function duration above the Hobby cap.
+Hobby serverless limits are enough. Sends are single short queries. A repeated inbox poll with nothing new is served from Vercel Runtime Cache and does not query Neon. Cached auth, inbox pages, and watermarks expire within 1 hour. No schema change is required for that. Do not raise function duration above the Hobby cap.
 
 ## Pair with URLs
 

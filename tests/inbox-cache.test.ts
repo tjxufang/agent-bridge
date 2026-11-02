@@ -7,7 +7,13 @@ import {
   postInvite,
   postMessage,
 } from "@/lib/bridge/handlers";
-import { resetInboxCacheForTests, responseSkippedDatabase, revokeAgentApiKey, setInboxCacheForTests } from "@/lib/bridge/inbox-cache";
+import {
+  RUNTIME_CACHE_TTL_SECONDS,
+  resetInboxCacheForTests,
+  responseSkippedDatabase,
+  revokeAgentApiKey,
+  setInboxCacheForTests,
+} from "@/lib/bridge/inbox-cache";
 import type { Db } from "@/lib/db";
 import { createTestDb } from "./db";
 
@@ -120,6 +126,10 @@ async function pollAt(agentId: string): Promise<string | null> {
 }
 
 describe("inbox poll cache", () => {
+  it("caps every runtime cache entry at one hour", () => {
+    expect(RUNTIME_CACHE_TTL_SECONDS).toBe(60 * 60);
+  });
+
   it("serves a repeat no-change poll with zero database queries", async () => {
     const owner = await bootstrap();
     const peer = await claim(owner.code, "peer");
