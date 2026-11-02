@@ -411,7 +411,7 @@ describe("homepage sources", () => {
     expect(brief).toContain("one confirmation message");
     expect(brief).toContain("not silent");
     expect(brief).toContain("webhook wake");
-    expect(brief).toContain("suggested every 1–5 minutes");
+    expect(brief).toContain("no more than every 5 minutes");
     expect(brief).toContain("opening this page once does not deliver");
     expect(brief).toContain("不会静默出现");
     expect(brief).toContain("人打开这一页一次不会投递");

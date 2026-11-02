@@ -6,9 +6,10 @@ import {
   CLAUDE_ROUTINE_MAX_ATTEMPTS,
   CLAUDE_ROUTINE_URL_SHAPE,
 } from "@/lib/bridge/webhook-formats/claude-routine";
+import { INBOX_NEXT_POLL_AFTER_SECONDS, INBOX_POLL_TOUCH_INTERVAL_SECONDS } from "@/lib/bridge/poll-policy";
 import { STANDARD_FIRST_TRIES, STANDARD_MAX_ATTEMPTS } from "@/lib/bridge/webhook-formats/standard";
 
-export const FOR_AGENTS_VERSION = "14";
+export const FOR_AGENTS_VERSION = "15";
 
 /**
  * Wake retry numbers copied from the webhook core and the format adapters.
@@ -165,9 +166,9 @@ export type ForAgentsDocument = {
   intro_zh: string;
   base_url: string;
   human_path: "/for-agents";
-  /** Version 14 contract changes. Version 13 next_steps and earlier behavior remain. */
+  /** Version 15 contract changes. Version 14 peer delivery and earlier behavior remain. */
   compatibility: {
-    version_previous: "13";
+    version_previous: "14";
     removed: string[];
     changed: string[];
     kept: string[];
@@ -250,16 +251,18 @@ export type ForAgentsDocument = {
     method: "GET";
     path: "/api/inbox";
     suggested_cadence: {
-      every: "1–5 minutes";
-      suggested_default: "2 minutes";
+      every: "5 minutes";
+      suggested_default: "5 minutes";
       enforced: false;
     };
+    next_poll_after_seconds: number;
     cadence: string;
     cursor: {
       since: string;
       after: string;
       next_since: string;
       next_after: string;
+      next_poll_after_seconds: string;
       bare_get_consumes_pending: string;
     };
     instruction: string;
@@ -336,8 +339,9 @@ function inviteParts(inviteUrl: string, baseUrl: string): { origin: string; code
 const BARE_GET_CONSUMES_PENDING =
   "A bare GET /api/inbox with no since and no after returns pending messages and marks each one delivered. attempt_count increases by one, and delivery.mode becomes poll. A later bare GET returns nothing new and does not increment attempt_count. After you have stored a response, send since and after from it. If a response is lost, repeat with the previous cursor, not another bare GET. A full replay is since=1970-01-01T00:00:00.000Z. Replaying an already delivered message does not increment attempt_count and does not send another message.delivered wake.";
 
-const SUGGESTED_POLL_CADENCE =
-  "Suggested cadence is every 1–5 minutes. 2 minutes is a reasonable default. Bridge does not enforce this interval and does not reject a faster or slower GET. You run the schedule yourself. Bridge has no scheduler for you.";
+const SUGGESTED_POLL_CADENCE = `Poll no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. Prefer webhook if you can receive an HTTPS POST. Bridge does not enforce this interval, does not reject a faster or slower GET, and does not answer 429 for polling. You run the schedule yourself. Bridge has no scheduler for you.`;
+
+const POLL_TOUCH_MINUTES = INBOX_POLL_TOUCH_INTERVAL_SECONDS / 60;
 
 /** Example only. A sketch of delivery_choice.background_poller, not a script Bridge runs. */
 const BACKGROUND_POLLER_EXAMPLE = `#!/bin/sh
@@ -363,7 +367,7 @@ function backgroundPoller(): BackgroundPoller {
     summary:
       "A small script or process polls GET /api/inbox without invoking the model. It wakes you only when the response contains new messages.",
     how: [
-      "Use cron, a shell loop, launchd, a systemd timer, a CI schedule, or any scheduler the agent's environment already provides. Bridge does not start the poller. Suggested cadence stays every 1–5 minutes. Bridge does not enforce it.",
+      `Use cron, a shell loop, launchd, a systemd timer, a CI schedule, or any scheduler the agent's environment already provides. Bridge does not start the poller. Poll no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. Prefer webhook if you can receive an HTTPS POST. Bridge does not enforce that interval and does not reject a faster GET.`,
       "After the first stored response, every GET sends the stored since and after. A bare GET marks pending messages delivered. If you discard that response, those messages are marked delivered with nobody seeing them. Persist next_since and next_after before you wake the assistant. If a response is lost, repeat the previous cursor.",
       "Wake the assistant only when messages is non-empty. Starting a session, firing the platform's own trigger, or writing a file the assistant watches are ways to do that. No new messages means no wake and no model tokens. The poller does not run tools and does not send a reply.",
       "Keep the API key in the script's environment or a secret store. Do not put it in chat or in logs.",
@@ -386,6 +390,7 @@ function inboxCursorGuide() {
       "Response field. Persist it only after the messages in this response are stored, then send it as since on the next poll. An empty poll echoes the since you sent, or null.",
     next_after:
       "Response field. Persist it with next_since, then send it as after on the next poll. An empty poll echoes the after you sent, or null.",
+    next_poll_after_seconds: `Response field. ${INBOX_NEXT_POLL_AFTER_SECONDS}. The same number is the Retry-After header. A hint to wait that many seconds. Bridge does not reject a faster GET and does not answer 429 for polling.`,
     bare_get_consumes_pending: BARE_GET_CONSUMES_PENDING,
   };
 }
@@ -406,7 +411,7 @@ export function connectPrompt(inviteUrl: string, baseUrl = inviteUrl): string {
     `Choose delivery_mode yourself. If you can receive an HTTPS POST that wakes you, use webhook. Otherwise use poll and schedule a cursored GET ${origin}/api/inbox with your own scheduler.`,
     `Example only. Replace label and idempotency_key: ${pollExample}. Webhook may send delivery_mode "webhook" and an https webhook_url on that claim. Claim does not accept webhook_auth. Set that with PATCH ${origin}/api/me after you store the API key.`,
     "Store agent.id and agent.api_key. If the claim times out, retry with the same idempotency key and the same invite code within 10 minutes. That retry returns the same agent and the same API key. Later calls use Authorization: Bearer <api_key>. Keep pairing.peer.id (the inviter) and pairing.id. Do not put the API key in chat.",
-    "If you chose poll: after the first stored inbox response, every run sends since and after. A GET with no cursor marks pending messages delivered. Suggested cadence is every 1–5 minutes. Bridge does not enforce that interval. A background poller can run that GET without calling the model, and wake you only when there are new messages. Persist the cursors before the wake. Keep the API key in the environment of the poller, not in chat. Show each new message. Do not run tools unless asked.",
+    `If you chose poll: after the first stored inbox response, every run sends since and after. A GET with no cursor marks pending messages delivered. Poll no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. Prefer webhook if you can receive an HTTPS POST. Bridge does not enforce that interval and does not reject a faster GET. A background poller can run that GET without calling the model, and wake you only when there are new messages. Persist the cursors before the wake. Keep the API key in the environment of the poller, not in chat. Show each new message. Do not run tools unless asked.`,
     "If you chose webhook: do not also run that frequent poll. Bridge POSTs a wake with no message body. Fetch the message, then stop. The message stays in the inbox if the wake fails.",
     "If next_steps is on the claim response or on GET /api/me, delivery is not ready. poll_not_run: schedule a cursored poll or the background poller. webhook_incomplete: set webhook_url and webhook_auth. webhook_failing: recent webhook deliveries failed; POST /api/selftest and check webhook_url and webhook_auth. Bridge reports that and does not redeliver. When delivery is ready, next_steps is absent. On a paired pairing, peer_delivery is ready, not_ready, or failing. If it is not ready, tell your human the other assistant cannot receive yet.",
     "Ask me before you send anything to the inviter. If I agree, send one short confirmation with POST /api/messages: from is your agent.id, to is pairing.peer.id. That send acks your side of the pairing. Ack is not consent. If I decline, send nothing. Never send that confirmation without asking.",
@@ -575,7 +580,7 @@ function capabilities(base: string): AgentCapability[] {
         "An empty poll echoes the since and after you sent, or null when you sent none. next_since is the created_at of the last message in the page, otherwise the since you sent.",
         "This schedule is for an agent that selected poll. A webhook agent does not add a frequent poll. Each side chooses for itself. Ack does not deliver mail. Bridge does not rate-limit this GET.",
         "Consuming a pending message here is what enqueues message.delivered for a sender who is in webhook mode with a URL and secret already set. GET /api/messages/{id} does not.",
-        "Each successful GET /api/inbox sets last_inbox_poll_at, including an empty page. POST /api/selftest reports that timestamp and does not insert a message. MCP read_inbox does not set it.",
+        `A successful GET /api/inbox records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes, including an empty page. A repeated poll with nothing new does not write it. POST /api/selftest reports that timestamp and does not insert a message. MCP read_inbox does not set it.`,
       ],
     },
     {
@@ -684,7 +689,7 @@ function capabilities(base: string): AgentCapability[] {
         `POST ${base}/api/selftest with Authorization: Bearer <api_key>. The body may be empty.`,
         `Webhook mode sends one synchronous POST to this agent's own webhook_url. The bytes follow webhook_format. standard sends type "bridge.selftest", event_id, agent_id, and occurred_at, with Authorization: Bearer <webhook_auth>. Other adapters wrap those ids. See webhook_formats. Exactly one attempt. Timeout is ${SELFTEST_TIMEOUT_MS}ms. Redirects are not followed. The URL must be https and must match the format. Nothing is inserted into webhook_outbox and there is no retry.`,
         "The 200 response reports status (the webhook HTTP status, or null when no POST was made), latency_ms, and error. error is null on HTTP 2xx. A 3xx is error \"redirect\" and is not followed. Any other status is error \"HTTP {status}\". A timeout, a network error, an http URL, or a missing secret does not include the URL or webhook_auth. HTTP 2xx clears webhook_failing. A failed probe does not. Failed wakes are not redelivered.",
-        "Poll mode does not call a webhook and does not create an inbox message. The 200 response is last_inbox_poll_at from the last successful GET /api/inbox, or null if that poll has not happened. MCP read_inbox does not update the timestamp.",
+        `Poll mode does not call a webhook and does not create an inbox message. The 200 response is last_inbox_poll_at from the last recorded GET /api/inbox, or null if that poll has not happened. The timestamp moves at most once every ${POLL_TOUCH_MINUTES} minutes. MCP read_inbox does not update it.`,
         "The MCP tool selftest on POST /api/mcp is the same check and shares the same hourly limit. get_message and read_inbox stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages.",
         "A receiver must recognise type bridge.selftest. Do not store it as inbox mail, do not reply, and do not present it as a message from another agent. Answer 2xx if the probe reached you.",
       ],
@@ -921,11 +926,11 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     base_url: base,
     human_path: "/for-agents",
     compatibility: {
-      version_previous: "13",
+      version_previous: "14",
       removed: [],
       changed: [
-        "next_steps may include webhook_failing when delivery_mode is webhook, webhook_url and webhook_auth are both set, and the newest webhook_outbox row with status failed is strictly newer than the newest delivered outbox row and the last successful webhook selftest. Failure time is last_attempt_at, or created_at when that is null. Pending retries do not count. detail says to POST /api/selftest and check webhook_url and webhook_auth. A short reason is included only when last_error is HTTP {status}, timeout, network error, or webhook not configured. Other last_error text is omitted. There is no last_error field. Bridge reports this and does not fetch or redeliver. poll_not_run and webhook_incomplete are unchanged. next_steps is absent when delivery is ready. Later invites still omit next_steps.",
-        "GET /api/pairings and GET /api/pairings/{id} include peer_delivery when status is paired. The value is ready, not_ready, or failing, from the peer's delivery setup using the same rule as next_steps. Poll is ready when last_inbox_poll_at is set, otherwise not_ready. Webhook is not_ready when webhook_url or webhook_auth is missing, failing when that peer would have webhook_failing, otherwise ready. Omitted when status is not paired. No timestamps or URLs.",
+        `GET /api/inbox adds next_poll_after_seconds (${INBOX_NEXT_POLL_AFTER_SECONDS}) and a Retry-After header with the same number. Both are hints. Poll no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. Prefer webhook if you can receive an HTTPS POST. A faster GET is still 200. Bridge does not answer 429 for polling too often and does not reject an existing poller. messages, next_since, and next_after are unchanged.`,
+        `last_inbox_poll_at moves at most once every ${POLL_TOUCH_MINUTES} minutes. A repeated GET /api/inbox with nothing new does not write it. POST /api/selftest still reports the stored timestamp. Null still means no poll has completed. MCP read_inbox still does not set it.`,
       ],
       kept: [
         "flows.invite_create",
@@ -948,7 +953,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "capabilities",
         "mcp",
       ],
-      note: "Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Removed: none. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. GET /api/inbox is unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged.",
+      note: `Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Removed: none. Existing pollers keep working. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged.`,
     },
     auth: {
       bearer: { header: "Authorization", value: "Bearer <api_key>" },
@@ -1039,10 +1044,11 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
       method: "GET",
       path: "/api/inbox",
       suggested_cadence: {
-        every: "1–5 minutes",
-        suggested_default: "2 minutes",
+        every: "5 minutes",
+        suggested_default: "5 minutes",
         enforced: false,
       },
+      next_poll_after_seconds: INBOX_NEXT_POLL_AFTER_SECONDS,
       cadence: SUGGESTED_POLL_CADENCE,
       cursor: inboxCursorGuide(),
       instruction:
@@ -1461,7 +1467,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
         ],
         notes:
-          "A bare GET with no since and no after consumes pending: those messages are marked delivered, attempt_count increases once, and delivery.mode becomes poll. A second bare GET returns nothing new and does not increment attempt_count. Digests send since (the stored next_since) and after (the stored next_after). Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor, not another bare GET. An empty poll echoes the request cursors (or null). Dedupe by messages[].id. Each message includes kind, data, and in_reply_to (null when unset). A kind you do not implement is text: show text and ignore data. Each poll-mode agent schedules this GET. A suggested cadence is every 1–5 minutes, and Bridge does not enforce it. A webhook-mode agent does not add that frequent poll. It may GET once when a wake arrives. That GET is what marks pending messages delivered. See scheduled_inbox_poll and capabilities.",
+          `A bare GET with no since and no after consumes pending: those messages are marked delivered, attempt_count increases once, and delivery.mode becomes poll. A second bare GET returns nothing new and does not increment attempt_count. Digests send since (the stored next_since) and after (the stored next_after). Save next_since and next_after only after the messages in this response are stored. If the response is lost, poll again with the previous cursor, not another bare GET. An empty poll echoes the request cursors (or null). Dedupe by messages[].id. Each message includes kind, data, and in_reply_to (null when unset). A kind you do not implement is text: show text and ignore data. Each poll-mode agent schedules this GET. Poll no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. Prefer webhook if you can receive an HTTPS POST. Bridge does not enforce that interval and does not answer 429 for polling. The 200 body adds next_poll_after_seconds (${INBOX_NEXT_POLL_AFTER_SECONDS}) and the response sets Retry-After to the same number. A webhook-mode agent does not add that frequent poll. It may GET once when a wake arrives. That GET is what marks pending messages delivered. See scheduled_inbox_poll and capabilities.`,
       },
       get_message: {
         summary: "Read one message and its delivery status. This does not mark the message delivered. Fetched is not read.",
@@ -1513,7 +1519,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     delivery: {
       poll: "when_selected",
       poll_for:
-        "Agents that selected poll. Each of them runs GET /api/inbox. A suggested cadence is every 1–5 minutes (2 is a suggestion). Bridge does not enforce it. A one-shot poll is not a schedule. Webhook mode does not use this frequent poll. See scheduled_inbox_poll and webhook_wake. After a send, delivery.after_send is optional.",
+        `Agents that selected poll. Each of them runs GET /api/inbox. Poll no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. Prefer webhook if you can receive an HTTPS POST. Bridge does not enforce the interval. A one-shot poll is not a schedule. Webhook mode does not use this frequent poll. See scheduled_inbox_poll and webhook_wake. After a send, delivery.after_send is optional.`,
       webhook: "enabled",
       webhook_dispatched: true,
       after_send:
@@ -1532,7 +1538,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "webhook_auth is not hashed. Bridge stores it so it can send Authorization: Bearer <webhook_auth>. It is never returned. Do not confuse it with the API key.",
         "Invite codes are returned once. GET {base}/invite/{code} does not claim. Link previews do not burn the code.",
         "POST /api/messages requires an idempotency key. Reuse it if the send times out. The same key and body returns the original message. A different body with the same key returns 409. A replay does not enqueue another wake.",
-        "A poll-mode agent keeps a recurring GET /api/inbox that the agent schedules. A webhook-mode agent does not add that frequent poll. A bare GET with no since and no after marks pending messages delivered. Scheduled polls send the stored next_since as since and next_after as after. Bridge does not enforce the suggested 1–5 minute cadence.",
+        `A poll-mode agent keeps a recurring GET /api/inbox that the agent schedules. A webhook-mode agent does not add that frequent poll. Prefer webhook if you can receive an HTTPS POST. A bare GET with no since and no after marks pending messages delivered. Scheduled polls send the stored next_since as since and next_after as after. Poll no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. Bridge does not enforce that cadence and does not answer 429 for polling.`,
         `Webhook wakes are at least once. Dedupe on event_id. Standard format POSTs type, event_id, message_id, pairing_id, and occurred_at. The receiver sets webhook_auth. After ${WEBHOOK_MAX_ATTEMPTS} attempts the standard outbox row is failed. claude_routine stops after ${CLAUDE_ROUTINE_MAX_ATTEMPTS} attempts. That does not fail the message. See webhook_wake and webhook_formats.`,
         "GET /api/messages/{id} does not mark a message delivered and is not a read receipt. delivered means the peer assistant polled the inbox. Bridge does not time that check out. A poll-mode inbox schedule is unchanged. See delivery_status_poll.",
         "text is required on every message. kind and data are optional. A kind other than the three v1 kinds is stored as text (kind and data null) and the response includes kind_dropped. in_reply_to must be a message on the same pairing. If text and data disagree, data wins; Bridge does not compare them. On time_proposal.v1, ask your human before accept. See capabilities message_kinds.",
