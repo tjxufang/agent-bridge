@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import ForAgentsPage from "@/app/for-agents/page";
 import { parseStructuredFields } from "@/lib/bridge/kinds";
-import { MCP_SERVER_INFO } from "@/lib/bridge/mcp";
+import { MCP_SERVER_INFO, SEND_MESSAGE_DESCRIPTION } from "@/lib/bridge/mcp";
 import { FOR_AGENTS_VERSION, connectPrompt, forAgentsDocument } from "@/lib/for-agents";
 
 const FLOW_NAMES = [
@@ -152,17 +152,25 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("16");
+    expect(doc.version).toBe("17");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("15");
+    expect(doc.compatibility.version_previous).toBe("16");
     expect(doc.compatibility.removed).toEqual([]);
-    expect(doc.compatibility.changed).toHaveLength(2);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/next_poll_after_seconds/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/no more than every 5 minutes/i);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/wait for message\.delivered/i);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/MUST ignore/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/does not answer 429/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/does not query the database/);
+    expect(doc.compatibility.changed).toHaveLength(1);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/send_message/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/already paired/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/idempotency_key is required/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/human's confirmation/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/does not execute tools/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/does not confirm for a human/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/stay read-only/);
+    expect(doc.compatibility.changed.join("\n")).not.toMatch(/\b(book|books|booking|auto-schedul|runs tools)\b/i);
+    expect(doc.compatibility.note).toMatch(/next_poll_after_seconds/);
+    expect(doc.compatibility.note).toMatch(/no more than every 5 minutes/i);
+    expect(doc.compatibility.note).toMatch(/wait for message\.delivered/i);
+    expect(doc.compatibility.note).toMatch(/MUST ignore/);
+    expect(doc.compatibility.note).toMatch(/does not answer 429/);
+    expect(doc.compatibility.note).toMatch(/does not query the database/);
     expect(doc.compatibility.note).toMatch(/last_inbox_poll_at at most once every 30 minutes/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/\b(Neon|Vercel|Redis)\b/);
     expect(doc.compatibility.note).toMatch(/webhook_failing/);
@@ -420,11 +428,11 @@ describe("for-agents.json", () => {
     expect(prompt).not.toMatch(banned);
   });
 
-  it("documents the experimental read-only MCP endpoint an assistant can call", () => {
+  it("documents the experimental MCP endpoint an assistant can call", () => {
     const doc = forAgentsDocument("https://bridge.example");
     expect(doc.mcp).toMatchObject({
       status: "experimental",
-      access: "read-only except selftest",
+      access: "read-only except selftest and experimental send_message",
       version: MCP_SERVER_INFO.version,
       server_name: MCP_SERVER_INFO.name,
       transport: "streamable-http",
@@ -443,7 +451,7 @@ describe("for-agents.json", () => {
     const authorization = doc.mcp.required_headers.find((header) => header.name === "Authorization");
     expect(authorization?.value).toBe("Bearer <api_key>");
     expect(authorization?.required).toBe(true);
-    expect(doc.mcp.tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox", "selftest"]);
+    expect(doc.mcp.tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox", "selftest", "send_message"]);
     const readInbox = doc.mcp.tools.find((tool) => tool.name === "read_inbox");
     expect(readInbox).toMatchObject({ read_only: true, consumes: false, cursored: true });
     const selftest = doc.mcp.tools.find((tool) => tool.name === "selftest");
@@ -451,13 +459,34 @@ describe("for-agents.json", () => {
     expect(selftest?.summary).toMatch(/own webhook/);
     expect(selftest?.summary).toMatch(/writes no messages/);
     expect(selftest?.summary).toMatch(/stay read-only/);
+    const sendMessage = doc.mcp.tools.find((tool) => tool.name === "send_message");
+    expect(sendMessage).toMatchObject({ read_only: false, consumes: false, title: "Send message" });
+    expect(sendMessage?.summary).toBe(SEND_MESSAGE_DESCRIPTION);
+    expect(sendMessage?.summary).toMatch(/Experimental/);
+    expect(sendMessage?.summary).toMatch(/human's confirmation/);
+    expect(sendMessage?.summary).toMatch(/does not execute tools/);
+    expect(sendMessage?.summary).toMatch(/does not confirm for a human/);
+    expect(sendMessage?.arguments.find((field) => field.name === "idempotency_key")?.required).toBe(true);
+    expect(sendMessage?.arguments.map((field) => field.name)).toEqual([
+      "to",
+      "text",
+      "idempotency_key",
+      "json",
+      "kind",
+      "data",
+      "in_reply_to",
+      "ts",
+    ]);
     expect(readInbox?.arguments.map((field) => field.name)).toEqual(["since", "after", "limit"]);
     expect(readInbox?.summary).toMatch(/does not mark anything delivered/);
     expect(doc.mcp.response.content_type).toBe("text/event-stream");
     const limits = doc.mcp.limits.join("\n");
     expect(limits).toMatch(/No OAuth/);
-    expect(limits).toMatch(/No writes of messages/);
-    expect(limits).toMatch(/selftest is the exception to read-only/);
+    expect(limits).toMatch(/do not write messages/);
+    expect(limits).toMatch(/send_message is the experimental write/);
+    expect(limits).toMatch(/idempotency_key/);
+    expect(limits).toMatch(/already paired/);
+    expect(limits).toMatch(/does not execute tools/);
     expect(limits).toMatch(/own webhook only and writes no messages/);
     expect(limits).toMatch(/No legacy SSE/);
     expect(limits).toMatch(/No CORS/);
@@ -545,7 +574,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("16");
+    expect(configuredBody.version).toBe("17");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

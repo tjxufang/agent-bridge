@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getInbox, postClaim, postInvite, postMessage } from "@/lib/bridge/handlers";
-import { handleMcp } from "@/lib/bridge/mcp";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getInbox, patchMe, postClaim, postInvite, postMessage } from "@/lib/bridge/handlers";
+import { handleMcp, SEND_MESSAGE_DESCRIPTION } from "@/lib/bridge/mcp";
 import type { Db } from "@/lib/db";
 import { createTestDb } from "./db";
 
@@ -221,7 +221,18 @@ describe("mcp read tools", () => {
     const listed = await mcpPost(muse.apiKey, "tools/list", {});
     expect(listed.response.status).toBe(200);
     const tools = (listed.message.result as Json).tools as Json[];
-    expect(tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox", "selftest"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox", "selftest", "send_message"]);
+    const sendMessage = tools.find((tool) => tool.name === "send_message");
+    expect(sendMessage?.description).toBe(SEND_MESSAGE_DESCRIPTION);
+    expect(String(sendMessage?.description)).toMatch(/Experimental/);
+    expect(String(sendMessage?.description)).toMatch(/human's confirmation/);
+    expect(String(sendMessage?.description)).toMatch(/does not execute tools/);
+    expect(String(sendMessage?.description)).toMatch(/does not confirm for a human/);
+    expect((sendMessage?.annotations as Json).readOnlyHint).toBe(false);
+    expect((sendMessage?.annotations as Json).idempotentHint).toBe(true);
+    const sendSchema = sendMessage?.inputSchema as Json;
+    const required = sendSchema.required as string[];
+    expect(required).toEqual(expect.arrayContaining(["to", "text", "idempotency_key"]));
     const selftest = tools.find((tool) => tool.name === "selftest");
     expect(String(selftest?.description)).toContain("own webhook");
     expect(String(selftest?.description)).toContain("writes no messages");
@@ -330,5 +341,147 @@ describe("mcp read tools", () => {
     const got = JSON.parse(toolText(one.message)) as Json;
     expect(got.message).toMatchObject({ id: messageId, kind: "time_proposal.v1", in_reply_to: null });
     expect(await deliveryOf(messageId)).toEqual([{ status: "pending", attempt_count: 0, mode: "poll" }]);
+  });
+});
+
+describe("mcp send_message", () => {
+  it("rejects an unpaired recipient, a missing idempotency key, and replays one key without a second insert or wake", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const owner = await bootstrap("owner");
+    const peer = await claim(owner.code, "peer");
+    const secondInvite = await postInvite(
+      request("/api/invites", {
+        method: "POST",
+        headers: auth(owner.apiKey),
+        body: JSON.stringify({}),
+      }),
+      db,
+    );
+    expect(secondInvite.status).toBe(201);
+    const stranger = await claim(String(((await bodyOf(secondInvite)).invite as Json).code), "stranger");
+
+    const hooked = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(owner.apiKey),
+        body: JSON.stringify({
+          delivery_mode: "webhook",
+          webhook_url: "https://receiver.example/hook",
+          webhook_auth: "test-hook-secret",
+        }),
+      }),
+      db,
+    );
+    expect(hooked.status).toBe(200);
+
+    const unpaired = await mcpPost(peer.apiKey, "tools/call", {
+      name: "send_message",
+      arguments: { to: stranger.agentId, text: "no", idempotency_key: "unpaired-1" },
+    });
+    expect((unpaired.message.result as Json).isError).toBe(true);
+    expect(JSON.parse(toolText(unpaired.message))).toEqual({
+      error: { code: "forbidden", message: "recipient is not paired with this agent" },
+    });
+
+    const missingKey = await mcpPost(peer.apiKey, "tools/call", {
+      name: "send_message",
+      arguments: { to: owner.agentId, text: "hello" },
+    });
+    expect(JSON.stringify(missingKey.message)).toMatch(/idempotency_key/);
+    expect(missingKey.message.error ?? (missingKey.message.result as Json | undefined)?.isError).toBeTruthy();
+
+    const blankKey = await mcpPost(peer.apiKey, "tools/call", {
+      name: "send_message",
+      arguments: { to: owner.agentId, text: "hello", idempotency_key: "" },
+    });
+    expect((blankKey.message.result as Json).isError).toBe(true);
+    expect(JSON.parse(toolText(blankKey.message))).toEqual({
+      error: { code: "bad_request", message: "idempotency_key is required" },
+    });
+
+    const http = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(peer.apiKey),
+        body: JSON.stringify({
+          from: peer.agentId,
+          to: owner.agentId,
+          text: "dinner at 7",
+          idempotency_key: "http-same",
+        }),
+      }),
+      db,
+    );
+    expect(http.status).toBe(201);
+    const httpBody = await bodyOf(http);
+
+    const sent = await mcpPost(peer.apiKey, "tools/call", {
+      name: "send_message",
+      arguments: { to: owner.agentId, text: "dinner at 7", idempotency_key: "mcp-same" },
+    });
+    expect((sent.message.result as Json).isError).toBeUndefined();
+    const mcpBody = JSON.parse(toolText(sent.message)) as Json;
+    expect(mcpBody.idempotent_replay).toBe(false);
+    const mcpMessage = mcpBody.message as Json;
+    const httpMessage = httpBody.message as Json;
+    const { id: mcpId, created_at: mcpCreated, idempotency_key: mcpKey, ...mcpRest } = mcpMessage;
+    const { id: httpId, created_at: httpCreated, idempotency_key: httpKey, ...httpRest } = httpMessage;
+    expect(mcpRest).toEqual(httpRest);
+    expect(mcpId).not.toBe(httpId);
+    expect(mcpKey).toBe("mcp-same");
+    expect(httpKey).toBe("http-same");
+    expect(typeof mcpCreated).toBe("string");
+    expect(typeof httpCreated).toBe("string");
+
+    const replay = await mcpPost(peer.apiKey, "tools/call", {
+      name: "send_message",
+      arguments: { to: owner.agentId, text: "dinner at 7", idempotency_key: "mcp-same" },
+    });
+    const replayBody = JSON.parse(toolText(replay.message)) as Json;
+    expect(replayBody.idempotent_replay).toBe(true);
+    expect((replayBody.message as Json).id).toBe(mcpId);
+
+    const httpReplay = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(peer.apiKey),
+        body: JSON.stringify({
+          from: peer.agentId,
+          to: owner.agentId,
+          text: "dinner at 7",
+          idempotency_key: "mcp-same",
+        }),
+      }),
+      db,
+    );
+    expect(httpReplay.status).toBe(200);
+    const httpReplayBody = await bodyOf(httpReplay);
+    expect(httpReplayBody.idempotent_replay).toBe(true);
+    expect((httpReplayBody.message as Json).id).toBe(mcpId);
+
+    const messages = await db.query<{ id: string }>(`SELECT id::text FROM messages`);
+    expect(messages).toHaveLength(2);
+    const wakes = await db.query<{ message_id: string }>(
+      `SELECT message_id::text FROM webhook_outbox WHERE message_id = $1`,
+      [mcpId],
+    );
+    expect(wakes).toHaveLength(1);
+    expect(await deliveryOf(String(mcpId))).toEqual([{ status: "pending", attempt_count: 0, mode: "webhook" }]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const read = await mcpPost(owner.apiKey, "tools/call", { name: "read_inbox", arguments: {} });
+    const inbox = JSON.parse(toolText(read.message)) as Json;
+    expect(inbox.consumes).toBe(false);
+    const inboxMessages = inbox.messages as Json[];
+    expect(inboxMessages).toHaveLength(2);
+    expect(inboxMessages.every((message) => message.text === "dinner at 7")).toBe(true);
+    expect(inboxMessages.every((message) => (message.delivery as Json).status === "pending")).toBe(true);
+    expect(await deliveryOf(String(mcpId))).toEqual([{ status: "pending", attempt_count: 0, mode: "webhook" }]);
+
+    const logged = logs.join("\n");
+    expect(logged).not.toContain(owner.apiKey);
+    expect(logged).not.toContain(peer.apiKey);
+    expect(logged).not.toContain("test-hook-secret");
+    fetchSpy.mockRestore();
   });
 });
