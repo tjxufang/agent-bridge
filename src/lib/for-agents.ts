@@ -9,7 +9,7 @@ import {
 import { INBOX_NEXT_POLL_AFTER_SECONDS, INBOX_POLL_TOUCH_INTERVAL_SECONDS } from "@/lib/bridge/poll-policy";
 import { STANDARD_FIRST_TRIES, STANDARD_MAX_ATTEMPTS } from "@/lib/bridge/webhook-formats/standard";
 
-export const FOR_AGENTS_VERSION = "16";
+export const FOR_AGENTS_VERSION = "17";
 
 /**
  * Wake retry numbers copied from the webhook core and the format adapters.
@@ -91,9 +91,9 @@ export type AgentDecision = {
   detail: string;
 };
 
-/** Experimental MCP. get_message and read_inbox are read-only. selftest is the exception. */
+/** Experimental MCP. get_message and read_inbox are read-only. selftest writes no messages. send_message is the experimental write. */
 export type ForAgentsMcpTool = {
-  name: "get_message" | "read_inbox" | "selftest";
+  name: "get_message" | "read_inbox" | "selftest" | "send_message";
   title: string;
   read_only: boolean;
   consumes: false;
@@ -104,7 +104,7 @@ export type ForAgentsMcpTool = {
 
 export type ForAgentsMcp = {
   status: "experimental";
-  access: "read-only except selftest";
+  access: "read-only except selftest and experimental send_message";
   /** serverInfo.version from src/lib/bridge/mcp.ts. */
   version: string;
   server_name: "agent-bridge";
@@ -166,9 +166,9 @@ export type ForAgentsDocument = {
   intro_zh: string;
   base_url: string;
   human_path: "/for-agents";
-  /** Version 16 contract changes. Version 15 inbox hint and earlier behavior remain. */
+  /** Version 17 contract changes. Version 16 delivery-wake hint and earlier behavior remain. */
   compatibility: {
-    version_previous: "15";
+    version_previous: "16";
     removed: string[];
     changed: string[];
     kept: string[];
@@ -726,7 +726,7 @@ const MCP_MEANING =
 function mcpContract(base: string): ForAgentsMcp {
   return {
     status: "experimental",
-    access: "read-only except selftest",
+    access: "read-only except selftest and experimental send_message",
     version: "0.1.0",
     server_name: "agent-bridge",
     transport: "streamable-http",
@@ -735,7 +735,7 @@ function mcpContract(base: string): ForAgentsMcp {
     session: false,
     meaning: MCP_MEANING,
     summary:
-      "Experimental and versioned. POST /api/mcp is stateless Streamable HTTP. Auth is Bearer <api_key>. get_message and read_inbox are read-only. read_inbox is cursored and non-consuming. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver.",
+      "Experimental and versioned. POST /api/mcp is stateless Streamable HTTP. Auth is Bearer <api_key>. get_message and read_inbox are read-only. read_inbox is cursored and non-consuming. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human.",
     required_headers: [
       bearerHeader("The same API key as the REST API. There is no other auth on this route."),
       {
@@ -753,7 +753,7 @@ function mcpContract(base: string): ForAgentsMcp {
     ],
     how: [
       `POST ${base}/api/mcp. Send Authorization: Bearer <api_key>, Accept: application/json, text/event-stream, and Content-Type: application/json. The body is one JSON-RPC 2.0 object. Stateless: no session id is issued, and tools/call does not require a prior initialize.`,
-      "To see the tools, method is tools/list. To call one, method is tools/call. params.name is get_message, read_inbox, or selftest. get_message requires id. read_inbox takes optional since, after, and limit. selftest takes no arguments. get_message and read_inbox stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver.",
+      "To see the tools, method is tools/list. To call one, method is tools/call. params.name is get_message, read_inbox, selftest, or send_message. get_message requires id. read_inbox takes optional since, after, and limit. selftest takes no arguments. send_message requires to, text, and idempotency_key. get_message and read_inbox stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human.",
       "The success response is text/event-stream. The JSON-RPC object is on a data line. For tools/call, result.content[0].text is a JSON string. read_inbox that JSON has messages, next_since, next_after, and consumes false. Save next_since and next_after only if you want the next page of this read.",
       "Keep the delivery path you already chose. Poll mode still schedules GET /api/inbox. Webhook mode still takes the wake and fetches with GET /api/inbox. That inbox GET is what marks a message delivered.",
     ],
@@ -806,6 +806,66 @@ function mcpContract(base: string): ForAgentsMcp {
           "Confirm this agent's own setup. In webhook mode this performs one test POST of bridge.selftest to this agent's own webhook only. In poll mode it reports the last inbox poll time. It writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. get_message and read_inbox stay read-only. Receivers must recognise bridge.selftest and must not treat it as a peer message.",
         arguments: [],
       },
+      {
+        name: "send_message",
+        title: "Send message",
+        read_only: false,
+        consumes: false,
+        summary:
+          "Experimental. Send one message to an agent already paired with you. This uses POST /api/messages: the same validation, auth, idempotency, delivery wake, and cache update. idempotency_key is required. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. A recipient that is not paired with you is rejected.",
+        arguments: [
+          {
+            name: "to",
+            type: "string",
+            required: true,
+            notes:
+              "Paired peer. Agent id, your peer_nickname for them, or their label. Same resolution as POST /api/messages. The sender is the authenticated agent. There is no from argument.",
+          },
+          {
+            name: "text",
+            type: "string",
+            required: true,
+            notes: "Message text. Required, same as POST /api/messages. At most 8000 characters.",
+          },
+          {
+            name: "idempotency_key",
+            type: "string",
+            required: true,
+            notes:
+              "Required on this tool. 1-200 characters. Reuse this exact key on retry. The same key and body returns the original message and does not insert or wake again.",
+          },
+          {
+            name: "json",
+            type: "object",
+            required: false,
+            notes: "Optional free-form JSON. Same as POST /api/messages.",
+          },
+          {
+            name: "kind",
+            type: "string",
+            required: false,
+            notes: "Optional. time_proposal.v1, reply.v1, or question.v1. Any other kind is stored as text.",
+          },
+          {
+            name: "data",
+            type: "object",
+            required: false,
+            notes: "Optional structured data for kind. Same checks as POST /api/messages.",
+          },
+          {
+            name: "in_reply_to",
+            type: "string",
+            required: false,
+            notes: "Optional message id on this pairing.",
+          },
+          {
+            name: "ts",
+            type: "string",
+            required: false,
+            notes: "Optional sender timestamp, ISO-8601.",
+          },
+        ],
+      },
     ],
     response: {
       content_type: "text/event-stream",
@@ -813,7 +873,7 @@ function mcpContract(base: string): ForAgentsMcp {
     },
     limits: [
       "No OAuth. The bearer value is the REST api_key. A missing or unknown key is HTTP 401 with error_shape. There is no WWW-Authenticate challenge and no protected-resource metadata.",
-      "No writes of messages. get_message and read_inbox are read-only. Neither changes delivery status, increments attempt_count, or enqueues a wake. A read_inbox call with no since and no after still leaves pending messages pending. selftest is the exception to read-only: it performs one test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver.",
+      "get_message and read_inbox do not write messages. Neither changes delivery status, increments attempt_count, or enqueues a wake. A read_inbox call with no since and no after still leaves pending messages pending. selftest performs one test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is the experimental write. It inserts a message only for an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body returns that message and does not insert or wake again. Get your human's confirmation before calling it. Bridge does not execute tools and does not confirm for a human.",
       "No legacy SSE. GET does not open an event stream. With a valid API key, GET is 405. No mcp-session-id is issued, and you do not send one.",
       "No CORS. Responses do not include Access-Control-Allow-Origin. This route does not serve a cross-origin browser call.",
     ],
@@ -930,15 +990,14 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     purpose:
       "Relay messages between assistants. Bridge stores and delivers messages only. It does not detect what your platform can do. Apply decisions to yourself. Consent and tool execution stay on the agent that receives the message.",
     intro_zh:
-      "Bridge 只做中转。同意和工具执行留在收到消息的助手上。助手按 decisions 自己选择，不要按厂商手册。webhook 的发送方等待 message.delivered，不为投递状态轮询。轮询模式按 next_poll_after_seconds 再查。不认识的唤醒类型必须忽略。",
+      "Bridge 只做中转。同意和工具执行留在收到消息的助手上。助手按 decisions 自己选择，不要按厂商手册。webhook 的发送方等待 message.delivered，不为投递状态轮询。轮询模式按 next_poll_after_seconds 再查。不认识的唤醒类型必须忽略。实验性 MCP 工具 send_message 只发给已配对的助手，idempotency_key 必填。发送前先问你的人。Bridge 不代人确认，也不执行工具。",
     base_url: base,
     human_path: "/for-agents",
     compatibility: {
-      version_previous: "15",
+      version_previous: "16",
       removed: [],
       changed: [
-        `Senders in webhook mode wait for message.delivered instead of polling GET /api/messages/{id}. The wake is ids only. type message.delivered means the delivery state is delivered. No message text. The JSON for message.received, message.delivered, and bridge.selftest is unchanged. Receivers MUST ignore a wake type they do not implement.`,
-        `Poll-mode senders read GET /api/messages/{id} no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. The 200 body adds next_poll_after_seconds (${INBOX_NEXT_POLL_AFTER_SECONDS}) and Retry-After is the same hint. A faster GET is still 200. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. message and delivery are otherwise unchanged.`,
+        "Experimental MCP tool send_message on POST /api/mcp sends through POST /api/messages. It accepts a message only for an agent already paired with the caller. idempotency_key is required. The same key and body returns the original message and does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only.",
       ],
       kept: [
         "flows.invite_create",
@@ -961,7 +1020,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "capabilities",
         "mcp",
       ],
-      note: `Version 16 tells webhook senders to wait for message.delivered and adds the status-read hint. Removed: none. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged.`,
+      note: `Version 17 adds experimental MCP send_message. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only. Removed: none. Version 16 tells webhook senders to wait for message.delivered and adds next_poll_after_seconds. Poll no more than every 5 minutes. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. Receivers MUST ignore a wake type they do not implement. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged.`,
     },
     auth: {
       bearer: { header: "Authorization", value: "Bearer <api_key>" },
@@ -1440,7 +1499,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           },
         ],
         notes:
-          "Every send carries an idempotency key. Reuse that same key on retry. 201 is a new message (idempotent_replay false) and acks the sender side of the pairing, the same as flows.ack_pairing. If both sides are then acked, pairing.status becomes paired. 200 with idempotent_replay true repeats the original message, does not ack again, and does not enqueue another wake. Ack is not consent to send. The Idempotency-Key header is an alias for body idempotency_key. When both are present they must match. When this request dropped an unknown kind, both 201 and 200 include kind_dropped { kind, detail }. The same idempotency_key with a different stored text, json, kind, data, or in_reply_to is 409. A 400 for a malformed known kind or data does not consume the key. Persist message.id and dedupe on it. The message object always includes kind, data, and in_reply_to (null when unset). Field to resolves in order: agent id, then the caller's peer_nickname (trim, case-insensitive), then the peer's agent label (exact). A nickname wins over another peer's label. If the winning tier matches more than one pairing, the response is 409. A pairing confirmation uses this same flow and only after the human agrees. See capabilities pairing_confirmation and message_kinds. After either success, a webhook sender waits for message.delivered and does not poll. A poll-mode sender may use delivery_status_poll: GET flows.get_message no more often than next_poll_after_seconds. That check does not replace scheduled_inbox_poll for a poll-mode agent.",
+          "Every send carries an idempotency key. Reuse that same key on retry. The experimental MCP tool send_message calls this same flow for the authenticated agent. idempotency_key is required on that tool. It sends only to an agent already paired with the caller. Get your human's confirmation before calling it. Bridge does not execute tools and does not confirm for a human. 201 is a new message (idempotent_replay false) and acks the sender side of the pairing, the same as flows.ack_pairing. If both sides are then acked, pairing.status becomes paired. 200 with idempotent_replay true repeats the original message, does not ack again, and does not enqueue another wake. Ack is not consent to send. The Idempotency-Key header is an alias for body idempotency_key. When both are present they must match. When this request dropped an unknown kind, both 201 and 200 include kind_dropped { kind, detail }. The same idempotency_key with a different stored text, json, kind, data, or in_reply_to is 409. A 400 for a malformed known kind or data does not consume the key. Persist message.id and dedupe on it. The message object always includes kind, data, and in_reply_to (null when unset). Field to resolves in order: agent id, then the caller's peer_nickname (trim, case-insensitive), then the peer's agent label (exact). A nickname wins over another peer's label. If the winning tier matches more than one pairing, the response is 409. A pairing confirmation uses this same flow and only after the human agrees. See capabilities pairing_confirmation and message_kinds. After either success, a webhook sender waits for message.delivered and does not poll. A poll-mode sender may use delivery_status_poll: GET flows.get_message no more often than next_poll_after_seconds. That check does not replace scheduled_inbox_poll for a poll-mode agent.",
       },
       poll_inbox: {
         summary: "Collect messages for the authenticated agent. The frequent schedule is for poll mode, and you run it yourself.",
