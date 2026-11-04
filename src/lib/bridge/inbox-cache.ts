@@ -20,9 +20,9 @@ import { replaceAgentApiKeyHash, type Agent } from "@/lib/bridge/store";
  * An in-flight poll in another region can still store a page it read before
  * the commit. A second `expireTag` runs after the response (about 1s later)
  * to drop that page. If that follow-up cannot run, the stale page lives until
- * its TTL (1 hour). Auth entries, inbox pages, and watermarks all use that
- * same cap, so a stale cached key is bounded the same way. Cache errors skip
- * the cache and use Neon.
+ * its TTL (1 hour). Auth entries, inbox pages, message-status pages, and
+ * watermarks all use that same cap, so a stale cached key is bounded the same
+ * way. Cache errors skip the cache and use the database.
  *
  * Hobby shares one Runtime Cache across the team's projects, so keys use the
  * `agent-bridge` namespace and tags use the same prefix. Raw API keys are
@@ -33,7 +33,7 @@ import { replaceAgentApiKeyHash, type Agent } from "@/lib/bridge/store";
 
 const NAMESPACE = "agent-bridge";
 
-/** Auth entries, inbox pages, and watermarks. Worst-case stale key or page. */
+/** Auth entries, inbox pages, message-status pages, and watermarks. Worst-case stale key or page. */
 export const RUNTIME_CACHE_TTL_SECONDS = 60 * 60;
 const FOLLOW_UP_EXPIRE_MS = 1000;
 const REQUEST_CONTEXT = Symbol.for("@vercel/request-context");
@@ -255,6 +255,86 @@ export async function revokeAgentApiKey(db: Db, agentId: string): Promise<boolea
   await invalidateAgentAuth(agentId);
   await bumpInboxWatermark(agentId);
   return true;
+}
+
+function messageTag(messageId: string): string {
+  return `${NAMESPACE}:message:${messageId}`;
+}
+
+function messageWatermarkKey(messageId: string): string {
+  return `msgwm:${messageId}`;
+}
+
+function messagePageKey(agentId: string, messageId: string, revision: string): string {
+  return `msg:${agentId}:${messageId}:${revision}`;
+}
+
+export type MessageStatusWatermark = {
+  revision: string;
+  status: string | null;
+};
+
+export async function readMessageStatusRevision(messageId: string): Promise<string> {
+  const watermark = await cacheGet<MessageStatusWatermark>(messageWatermarkKey(messageId.toLowerCase()));
+  return watermark?.revision ?? "0";
+}
+
+export async function readCachedMessageStatus<T>(agentId: string, messageId: string, revision: string): Promise<T | null> {
+  return cacheGet<T>(messagePageKey(agentId, messageId.toLowerCase(), revision));
+}
+
+export async function writeCachedMessageStatus(
+  agentId: string,
+  messageId: string,
+  revision: string,
+  body: unknown,
+): Promise<void> {
+  const cache = cacheKv();
+  if (!cache) return;
+  const id = messageId.toLowerCase();
+  try {
+    await cache.set(messagePageKey(agentId, id, revision), body, {
+      ttl: RUNTIME_CACHE_TTL_SECONDS,
+      tags: [messageTag(id)],
+      name: "message-status",
+    });
+  } catch (err) {
+    cacheError(err);
+  }
+}
+
+export async function deleteCachedMessageStatus(agentId: string, messageId: string, revision: string): Promise<void> {
+  const cache = cacheKv();
+  if (!cache) return;
+  try {
+    await cache.delete(messagePageKey(agentId, messageId.toLowerCase(), revision));
+  } catch (err) {
+    cacheError(err);
+  }
+}
+
+/** Drop cached status reads for this message. Call after delivery state changes. */
+export async function bumpMessageStatus(messageId: string, status: string): Promise<void> {
+  const cache = cacheKv();
+  if (!cache) return;
+  const id = messageId.toLowerCase();
+  try {
+    const next: MessageStatusWatermark = { revision: randomUUID(), status };
+    await cache.set(messageWatermarkKey(id), next, {
+      ttl: RUNTIME_CACHE_TTL_SECONDS,
+      tags: [`${NAMESPACE}:msgwm:${id}`],
+      name: "message-status-watermark",
+    });
+    await cache.expireTag(messageTag(id));
+    scheduleFollowUpExpire(messageTag(id), cache);
+  } catch (err) {
+    cacheError(err);
+  }
+}
+
+export async function bumpMessageStatuses(messageIds: string[], status: string): Promise<void> {
+  const unique = [...new Set(messageIds.map((id) => id.toLowerCase()))];
+  await Promise.all(unique.map((messageId) => bumpMessageStatus(messageId, status)));
 }
 
 export function inboxPollHeaders(): HeadersInit {

@@ -29,6 +29,7 @@ import {
   updateAgentDelivery,
   type Agent,
   type Delivery,
+  type DeliveryAttempt,
   type Message,
   type Pairing,
 } from "@/lib/bridge/store";
@@ -41,15 +42,20 @@ import {
 import {
   bumpInboxWatermark,
   bumpInboxWatermarks,
+  bumpMessageStatuses,
   deleteCachedInbox,
+  deleteCachedMessageStatus,
   inboxPollHeaders,
   invalidateAgentAuth,
   markSkippedDatabase,
   readCachedAgent,
   readCachedInbox,
+  readCachedMessageStatus,
   readInboxRevision,
+  readMessageStatusRevision,
   writeCachedAgent,
   writeCachedInbox,
+  writeCachedMessageStatus,
   type InboxCacheQuery,
 } from "@/lib/bridge/inbox-cache";
 import { INBOX_NEXT_POLL_AFTER_SECONDS, INBOX_POLL_TOUCH_INTERVAL_SECONDS } from "@/lib/bridge/poll-policy";
@@ -277,6 +283,20 @@ export async function authenticate(db: Db, request: Request): Promise<Agent | Re
   if (isResponse(token)) return token;
   const agent = await findAgentByApiKey(db, sha256(token));
   if (!agent) return jsonError(401, "unauthorized", "Invalid API key");
+  return agent;
+}
+
+/** Same credential as authenticate. A repeat within the cache TTL does not query the database. */
+async function authenticateCached(db: Db, request: Request): Promise<Agent | Response> {
+  const token = readBearerToken(request);
+  if (isResponse(token)) return token;
+  const keyHash = sha256(token);
+  let agent = await readCachedAgent(keyHash);
+  if (!agent) {
+    agent = await findAgentByApiKey(db, keyHash);
+    if (!agent) return jsonError(401, "unauthorized", "Invalid API key");
+    await writeCachedAgent(keyHash, agent);
+  }
   return agent;
 }
 
@@ -790,15 +810,8 @@ function inboxPollBody(messages: Message[], since: string | null, afterId: strin
 }
 
 export async function getInbox(request: Request, db: Db): Promise<Response> {
-  const token = readBearerToken(request);
-  if (isResponse(token)) return token;
-  const keyHash = sha256(token);
-  let agent = await readCachedAgent(keyHash);
-  if (!agent) {
-    agent = await findAgentByApiKey(db, keyHash);
-    if (!agent) return jsonError(401, "unauthorized", "Invalid API key");
-    await writeCachedAgent(keyHash, agent);
-  }
+  const agent = await authenticateCached(db, request);
+  if (isResponse(agent)) return agent;
   const query = parseInboxQuery(new URL(request.url));
   if (isResponse(query)) return query;
   const cacheQuery: InboxCacheQuery = query;
@@ -822,6 +835,7 @@ export async function getInbox(request: Request, db: Db): Promise<Response> {
   const body = inboxPollBody(polled.messages, query.since, query.afterId);
   if (polled.markedCount > 0) {
     await bumpInboxWatermark(agent.id);
+    await bumpMessageStatuses(polled.deliveredIds, "delivered");
   } else {
     const revisionAfter = await readInboxRevision(agent.id);
     if (revisionAfter === revision) {
@@ -852,11 +866,8 @@ export async function readInboxForAgent(db: Db, agent: Agent, url: URL): Promise
   });
 }
 
-export async function getOneMessageForAgent(db: Db, agent: Agent, messageId: string): Promise<Response> {
-  if (!UUID_RE.test(messageId)) return jsonError(404, "not_found", "Message not found");
-  const found = await getMessage(db, agent.id, messageId);
-  if (!found) return jsonError(404, "not_found", "Message not found");
-  return json(200, {
+function messageStatusBody(found: { message: Message; attempts: DeliveryAttempt[] }) {
+  return {
     message: toPublicMessage(found.message),
     delivery: {
       ...toPublicDelivery(found.message.delivery),
@@ -871,11 +882,37 @@ export async function getOneMessageForAgent(db: Db, agent: Agent, messageId: str
         delivered_at: attempt.deliveredAt,
       })),
     },
-  });
+    next_poll_after_seconds: INBOX_NEXT_POLL_AFTER_SECONDS,
+  };
+}
+
+export async function getOneMessageForAgent(db: Db, agent: Agent, messageId: string): Promise<Response> {
+  if (!UUID_RE.test(messageId)) return jsonError(404, "not_found", "Message not found");
+  const id = messageId.toLowerCase();
+  const revision = await readMessageStatusRevision(id);
+  const cached = await readCachedMessageStatus<ReturnType<typeof messageStatusBody>>(agent.id, id, revision);
+  if (cached) {
+    logEvent("message.status", { agent_id: agent.id, message_id: id, cache: "hit" });
+    const response = json(200, cached, inboxPollHeaders());
+    markSkippedDatabase(response);
+    return response;
+  }
+  const found = await getMessage(db, agent.id, id);
+  if (!found) return jsonError(404, "not_found", "Message not found");
+  const body = messageStatusBody(found);
+  const revisionAfter = await readMessageStatusRevision(id);
+  if (revisionAfter === revision) {
+    await writeCachedMessageStatus(agent.id, id, revision, body);
+    if ((await readMessageStatusRevision(id)) !== revision) {
+      await deleteCachedMessageStatus(agent.id, id, revision);
+    }
+  }
+  logEvent("message.status", { agent_id: agent.id, message_id: id, cache: "miss" });
+  return json(200, body, inboxPollHeaders());
 }
 
 export async function getOneMessage(request: Request, db: Db, messageId: string): Promise<Response> {
-  const agent = await authenticate(db, request);
+  const agent = await authenticateCached(db, request);
   if (isResponse(agent)) return agent;
   return getOneMessageForAgent(db, agent, messageId);
 }

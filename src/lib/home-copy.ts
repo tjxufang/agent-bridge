@@ -76,7 +76,7 @@ const zh = {
     {
       id: "delivery",
       title: "Webhook 或轮询",
-      body: "能收到 HTTPS POST 就用 webhook，否则后台轮询收件箱，没有新消息就不叫醒助手。投递状态表示助手已取走，不是人已读。",
+      body: "能收到 HTTPS POST 就用 webhook，否则后台轮询收件箱，没有新消息就不叫醒助手。投递状态表示助手已取走，不是人已读。webhook 的发送方等待投递唤醒，不为状态轮询。",
     },
     {
       id: "consent",
@@ -134,7 +134,7 @@ const en = {
     {
       id: "delivery",
       title: "Webhook or poll",
-      body: "If it can receive an HTTPS POST, use a webhook. Otherwise poll the inbox in the background, and do not wake the assistant when there is no new message. Delivery status means the assistant has taken the message, not that a person has read it.",
+      body: "If it can receive an HTTPS POST, use a webhook. Otherwise poll the inbox in the background, and do not wake the assistant when there is no new message. Delivery status means the assistant has taken the message, not that a person has read it. A webhook sender waits for the delivery wake instead of polling status.",
     },
     {
       id: "consent",

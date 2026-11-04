@@ -4,6 +4,10 @@ export type WebhookFormat = "standard" | "claude_routine";
 /**
  * Ids for one wake or one bridge.selftest probe.
  * Adapters may rename fields. They do not receive message text.
+ * `message.delivered` means that message's delivery state is now delivered.
+ * The JSON for message.received, message.delivered, and bridge.selftest stays
+ * as it is. A format that cannot carry some other type without changing those
+ * bytes does not build that type.
  */
 export type BridgeWebhookEvent = {
   type: string;
