@@ -79,7 +79,12 @@ describe("for-agents.json", () => {
       message_id: expect.any(String),
       pairing_id: expect.any(String),
       occurred_at: expect.any(String),
+      state: expect.any(String),
     });
+    expect(doc.webhook_wake.payload.state).toMatch(/Not a separate JSON field/);
+    expect(doc.webhook_wake.payload.state).toMatch(/message\.delivered/);
+    expect(doc.webhook_wake.unknown_types).toMatch(/MUST ignore/);
+    expect(doc.webhook_wake.unknown_types).toMatch(/Neither format is skipped/);
     expect(doc.webhook_wake.payload_omits).toEqual(expect.arrayContaining(["text", "api_key", "webhook_auth"]));
     expect(doc.webhook_wake.auth_set_by).toBe("receiver");
     expect(doc.flows.set_delivery.method).toBe("PATCH");
@@ -147,16 +152,18 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("15");
+    expect(doc.version).toBe("16");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("14");
+    expect(doc.compatibility.version_previous).toBe("15");
     expect(doc.compatibility.removed).toEqual([]);
     expect(doc.compatibility.changed).toHaveLength(2);
     expect(doc.compatibility.changed.join("\n")).toMatch(/next_poll_after_seconds/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/no more than every 5 minutes/i);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/Prefer webhook if you can receive an HTTPS POST/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/wait for message\.delivered/i);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/MUST ignore/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/does not answer 429/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/last_inbox_poll_at moves at most once every 30 minutes/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/does not query the database/);
+    expect(doc.compatibility.note).toMatch(/last_inbox_poll_at at most once every 30 minutes/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/\b(Neon|Vercel|Redis)\b/);
     expect(doc.compatibility.note).toMatch(/webhook_failing/);
     expect(doc.compatibility.note).toMatch(/peer_delivery/);
@@ -200,6 +207,9 @@ describe("for-agents.json", () => {
     expect(nick?.rule).toMatch(/leave it unset/i);
     const status = doc.decisions.find((decision) => decision.id === "delivery_status");
     expect(status?.rule).toMatch(/fetched is not read/i);
+    expect(status?.rule).toMatch(/wait for message\.delivered/i);
+    expect(status?.detail).toMatch(/Do not poll status/);
+    expect(status?.detail).toMatch(/does not answer 429/);
 
     expect(doc.capabilities.map((capability) => capability.id)).toEqual([
       "webhook",
@@ -313,6 +323,11 @@ describe("for-agents.json", () => {
     expect(fetched.summary).toMatch(/Fetched is not read/);
     expect(fetched.limits.join("\n")).toMatch(/does not mark the message delivered/i);
     expect(fetched.limits.join("\n")).toMatch(/does not mean a person read/i);
+    expect(doc.delivery_status_poll.recommended).toBe(false);
+    expect(doc.delivery_status_poll.next_poll_after_seconds).toBe(300);
+    expect(doc.delivery_status_poll.instruction).toMatch(/wait for message\.delivered/i);
+    expect(doc.delivery_status_poll.instruction).toMatch(/no more often than next_poll_after_seconds/);
+    expect(doc.delivery_status_poll.applies_to).toMatch(/does not poll this route/);
     expect(doc.delivery_status_poll.enforced_by_bridge).toBe(false);
     expect(doc.delivery_status_poll.read_receipt).toBe(false);
     expect(doc.delivery_status_poll).not.toHaveProperty("timeout_minutes");
@@ -390,6 +405,11 @@ describe("for-agents.json", () => {
     expect(claude?.how.join("\n")).toMatch(/network secret/);
     expect(claude?.how.join("\n")).toMatch(/not as a plain environment variable/);
     expect(claude?.how.join("\n")).toMatch(/network allowlist/);
+    expect(claude?.how.join("\n")).toMatch(/not skipped/i);
+    expect(claude?.how.join("\n")).toMatch(/MUST ignore/);
+    const standardFormat = formats.formats.find((format) => format.id === "standard");
+    expect(standardFormat?.how.join("\n")).toMatch(/not skipped/i);
+    expect(standardFormat?.how.join("\n")).toMatch(/MUST ignore/);
     expect(claude?.limits.join("\n")).toMatch(/30 fires per hour per routine/);
     expect(claude?.limits.join("\n")).toMatch(/your own claude\.ai account|runs as your own/);
     expect(claude?.summary).toMatch(/own claude\.ai account/);
@@ -525,7 +545,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("15");
+    expect(configuredBody.version).toBe("16");
     expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

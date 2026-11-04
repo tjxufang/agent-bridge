@@ -1028,7 +1028,7 @@ export async function admitSelfTest(
 export async function pollInbox(
   db: Db,
   input: { agentId: string; since: string | null; afterId: string | null; limit: number },
-): Promise<{ messages: Message[]; markedCount: number }> {
+): Promise<{ messages: Message[]; markedCount: number; deliveredIds: string[] }> {
   const rows = await db.query(
     `WITH picked AS (
        SELECT m.id, m.created_at
@@ -1108,8 +1108,8 @@ export async function pollInbox(
      ORDER BY m.created_at ASC, m.id ASC`,
     [input.agentId, input.since, input.limit, input.afterId],
   );
-  const markedCount = rows.reduce((count, row) => count + (asBool(row.newly_delivered) ? 1 : 0), 0);
-  return { messages: rows.map(mapMessage), markedCount };
+  const deliveredIds = rows.filter((row) => asBool(row.newly_delivered)).map((row) => asString(row.id));
+  return { messages: rows.map(mapMessage), markedCount: deliveredIds.length, deliveredIds };
 }
 
 /**

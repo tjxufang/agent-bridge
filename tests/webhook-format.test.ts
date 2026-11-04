@@ -29,6 +29,15 @@ const MESSAGE_EVENT: BridgeWebhookEvent = {
   occurred_at: "2026-10-18T00:00:00.000Z",
 };
 
+const DELIVERED_EVENT: BridgeWebhookEvent = {
+  type: "message.delivered",
+  event_id: "11111111-1111-4111-8111-111111111111",
+  message_id: "22222222-2222-4222-8222-222222222222",
+  pairing_id: "33333333-3333-4333-8333-333333333333",
+  agent_id: "44444444-4444-4444-8444-444444444444",
+  occurred_at: "2026-10-18T00:00:00.000Z",
+};
+
 const SELFTEST_EVENT: BridgeWebhookEvent = {
   type: "bridge.selftest",
   event_id: "55555555-5555-4555-8555-555555555555",
@@ -134,6 +143,44 @@ async function patchDelivery(apiKey: string, body: Json) {
     db,
   );
 }
+
+describe("existing wake bytes", () => {
+  it("keeps receiver payloads for existing types unchanged", () => {
+    const target = { url: "https://receiver.example/hook", auth: SECRET };
+    const received = buildStandardDelivery(MESSAGE_EVENT, target);
+    const delivered = buildStandardDelivery(DELIVERED_EVENT, target);
+    const probe = buildStandardDelivery(SELFTEST_EVENT, target);
+    expect(received.body).toBe(
+      '{"type":"message.received","event_id":"11111111-1111-4111-8111-111111111111","message_id":"22222222-2222-4222-8222-222222222222","pairing_id":"33333333-3333-4333-8333-333333333333","occurred_at":"2026-10-18T00:00:00.000Z"}',
+    );
+    expect(delivered.body).toBe(
+      '{"type":"message.delivered","event_id":"11111111-1111-4111-8111-111111111111","message_id":"22222222-2222-4222-8222-222222222222","pairing_id":"33333333-3333-4333-8333-333333333333","occurred_at":"2026-10-18T00:00:00.000Z"}',
+    );
+    expect(probe.body).toBe(
+      '{"type":"bridge.selftest","event_id":"55555555-5555-4555-8555-555555555555","agent_id":"44444444-4444-4444-8444-444444444444","occurred_at":"2026-10-18T00:00:00.000Z"}',
+    );
+    expect(received.headers).toEqual(delivered.headers);
+    expect(delivered.headers).toEqual({
+      authorization: `Bearer ${SECRET}`,
+      "content-type": "application/json",
+    });
+    for (const body of [received.body, delivered.body, probe.body]) {
+      expect(JSON.parse(body)).not.toHaveProperty("state");
+      expect(body).not.toContain(TEXT);
+    }
+
+    const routine = { url: FIRE_URL, auth: ROUTINE_TOKEN };
+    expect(buildClaudeRoutineDelivery(MESSAGE_EVENT, routine).body).toBe(
+      '{"text":"{\\"type\\":\\"message.received\\",\\"event_id\\":\\"11111111-1111-4111-8111-111111111111\\",\\"message_id\\":\\"22222222-2222-4222-8222-222222222222\\",\\"pairing_id\\":\\"33333333-3333-4333-8333-333333333333\\",\\"agent_id\\":\\"44444444-4444-4444-8444-444444444444\\",\\"created_at\\":\\"2026-10-18T00:00:00.000Z\\",\\"instruction\\":\\"Bridge event. Fetch details via the Bridge API with your key. Dedupe on event_id.\\"}"}',
+    );
+    expect(buildClaudeRoutineDelivery(DELIVERED_EVENT, routine).body).toBe(
+      '{"text":"{\\"type\\":\\"message.delivered\\",\\"event_id\\":\\"11111111-1111-4111-8111-111111111111\\",\\"message_id\\":\\"22222222-2222-4222-8222-222222222222\\",\\"pairing_id\\":\\"33333333-3333-4333-8333-333333333333\\",\\"agent_id\\":\\"44444444-4444-4444-8444-444444444444\\",\\"created_at\\":\\"2026-10-18T00:00:00.000Z\\",\\"instruction\\":\\"Bridge event. Fetch details via the Bridge API with your key. Dedupe on event_id.\\"}"}',
+    );
+    expect(buildClaudeRoutineDelivery(SELFTEST_EVENT, routine).body).toBe(
+      '{"text":"{\\"type\\":\\"bridge.selftest\\",\\"event_id\\":\\"55555555-5555-4555-8555-555555555555\\",\\"agent_id\\":\\"44444444-4444-4444-8444-444444444444\\",\\"created_at\\":\\"2026-10-18T00:00:00.000Z\\",\\"instruction\\":\\"Bridge event. Fetch details via the Bridge API with your key. Dedupe on event_id.\\"}"}',
+    );
+  });
+});
 
 describe("standard adapter", () => {
   it("builds the historical wake and self-test bytes", () => {
