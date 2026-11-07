@@ -2,11 +2,11 @@ import type { ReactNode } from "react";
 import { headers } from "next/headers";
 import { connection } from "next/server";
 import { HumanAfterConnect, HumanBridgeBrief } from "@/components/human-bridge-brief";
-import { previewInvite } from "@/lib/bridge/store";
+import { InviteOutcome } from "@/components/invite-outcome";
+import { loadInvitePreview } from "@/lib/bridge/invite-preview";
 import { publicBaseUrl } from "@/lib/config";
 import { tryGetDb } from "@/lib/db";
 import { connectPrompt } from "@/lib/for-agents";
-import { sha256 } from "@/lib/secrets";
 
 export const dynamic = "force-dynamic";
 
@@ -21,6 +21,7 @@ export default async function InvitePage({ params }: { params: Promise<{ code: s
   await connection();
   const { code } = await params;
   const decoded = safeDecode(code);
+  const refreshHref = `/invite/${encodeURIComponent(decoded)}`;
   const db = tryGetDb();
 
   if (!db) {
@@ -31,9 +32,9 @@ export default async function InvitePage({ params }: { params: Promise<{ code: s
     );
   }
 
-  let preview: Awaited<ReturnType<typeof previewInvite>> = null;
+  let loaded: Awaited<ReturnType<typeof loadInvitePreview>>;
   try {
-    preview = await previewInvite(db, sha256(decoded));
+    loaded = await loadInvitePreview(db, decoded);
   } catch {
     return (
       <InviteShell title="Invite lookup failed">
@@ -42,13 +43,15 @@ export default async function InvitePage({ params }: { params: Promise<{ code: s
     );
   }
 
-  if (!preview) {
+  if (!loaded.found) {
     return (
       <InviteShell title="Invite not found">
-        <p>This link does not match an open invite. Nothing was claimed.</p>
+        <InviteOutcome preview={null} refreshHref={refreshHref} />
       </InviteShell>
     );
   }
+
+  const preview = loaded.preview;
 
   const pastePrompt =
     preview.status === "open" ? connectPrompt(`${await inviteOrigin()}/invite/${encodeURIComponent(decoded)}`) : null;
@@ -58,6 +61,7 @@ export default async function InvitePage({ params }: { params: Promise<{ code: s
       title={preview.status === "open" ? "Pair an agent" : `Invite ${preview.status}`}
       pastePrompt={pastePrompt}
     >
+      <InviteOutcome preview={preview} refreshHref={refreshHref} />
       <p>
         From <strong>{preview.inviter.displayName}</strong> ({preview.inviter.label}). Expires{" "}
         {preview.expiresAt}. Opening this page does not claim the invite.

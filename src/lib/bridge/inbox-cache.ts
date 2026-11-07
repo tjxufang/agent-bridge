@@ -20,9 +20,9 @@ import { replaceAgentApiKeyHash, type Agent } from "@/lib/bridge/store";
  * An in-flight poll in another region can still store a page it read before
  * the commit. A second `expireTag` runs after the response (about 1s later)
  * to drop that page. If that follow-up cannot run, the stale page lives until
- * its TTL (1 hour). Auth entries, inbox pages, message-status pages, and
- * watermarks all use that same cap, so a stale cached key is bounded the same
- * way. Cache errors skip the cache and use the database.
+ * its TTL (1 hour). Auth entries, inbox pages, message-status pages, invite
+ * previews, and watermarks all use that same cap, so a stale cached key is
+ * bounded the same way. Cache errors skip the cache and use the database.
  *
  * Hobby shares one Runtime Cache across the team's projects, so keys use the
  * `agent-bridge` namespace and tags use the same prefix. Raw API keys are
@@ -33,7 +33,7 @@ import { replaceAgentApiKeyHash, type Agent } from "@/lib/bridge/store";
 
 const NAMESPACE = "agent-bridge";
 
-/** Auth entries, inbox pages, message-status pages, and watermarks. Worst-case stale key or page. */
+/** Auth entries, inbox pages, message-status pages, invite previews, and watermarks. Worst-case stale key or page. */
 export const RUNTIME_CACHE_TTL_SECONDS = 60 * 60;
 const FOLLOW_UP_EXPIRE_MS = 1000;
 const REQUEST_CONTEXT = Symbol.for("@vercel/request-context");
@@ -335,6 +335,73 @@ export async function bumpMessageStatus(messageId: string, status: string): Prom
 export async function bumpMessageStatuses(messageIds: string[], status: string): Promise<void> {
   const unique = [...new Set(messageIds.map((id) => id.toLowerCase()))];
   await Promise.all(unique.map((messageId) => bumpMessageStatus(messageId, status)));
+}
+
+function inviteTag(codeHash: string): string {
+  return `${NAMESPACE}:invite:${codeHash}`;
+}
+
+function inviteWatermarkKey(codeHash: string): string {
+  return `invwm:${codeHash}`;
+}
+
+function invitePageKey(codeHash: string, revision: string): string {
+  return `inv:${codeHash}:${revision}`;
+}
+
+export type InvitePreviewWatermark = {
+  revision: string;
+};
+
+export async function readInvitePreviewRevision(codeHash: string): Promise<string> {
+  const watermark = await cacheGet<InvitePreviewWatermark>(inviteWatermarkKey(codeHash));
+  return watermark?.revision ?? "0";
+}
+
+export async function readCachedInvitePreview<T>(codeHash: string, revision: string): Promise<T | null> {
+  return cacheGet<T>(invitePageKey(codeHash, revision));
+}
+
+export async function writeCachedInvitePreview(codeHash: string, revision: string, body: unknown): Promise<void> {
+  const cache = cacheKv();
+  if (!cache) return;
+  try {
+    await cache.set(invitePageKey(codeHash, revision), body, {
+      ttl: RUNTIME_CACHE_TTL_SECONDS,
+      tags: [inviteTag(codeHash)],
+      name: "invite-preview",
+    });
+  } catch (err) {
+    cacheError(err);
+  }
+}
+
+export async function deleteCachedInvitePreview(codeHash: string, revision: string): Promise<void> {
+  const cache = cacheKv();
+  if (!cache) return;
+  try {
+    await cache.delete(invitePageKey(codeHash, revision));
+  } catch (err) {
+    cacheError(err);
+  }
+}
+
+/** Drop cached invite previews for this code hash. The hash is not the invite code. */
+export async function bumpInvitePreview(codeHash: string): Promise<void> {
+  const cache = cacheKv();
+  if (!cache) return;
+  try {
+    const next: InvitePreviewWatermark = { revision: randomUUID() };
+    await cache.set(inviteWatermarkKey(codeHash), next, {
+      ttl: RUNTIME_CACHE_TTL_SECONDS,
+      tags: [`${NAMESPACE}:invwm:${codeHash}`],
+      name: "invite-preview-watermark",
+    });
+    await cache.expireTag(inviteTag(codeHash));
+    scheduleFollowUpExpire(inviteTag(codeHash), cache);
+  } catch (err) {
+    cacheError(err);
+  }
 }
 
 export function inboxPollHeaders(): HeadersInit {
