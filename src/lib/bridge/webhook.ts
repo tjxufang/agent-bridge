@@ -1,4 +1,5 @@
 import { after } from "next/server";
+import { invalidateInvitePreviewsClaimedBy } from "@/lib/bridge/invite-preview";
 import { loadWebhookTarget, type LoadedWebhookTarget } from "@/lib/bridge/store";
 import { webhookFormatAdapter } from "@/lib/bridge/webhook-formats/registry";
 import type { WebhookDelivery } from "@/lib/bridge/webhook-formats/types";
@@ -227,6 +228,9 @@ export async function sweepWebhookOutbox(
     if (outcome.status === "delivered") result.delivered += 1;
     else if (outcome.status === "failed") result.failed += 1;
     else result.retrying += 1;
+    if (outcome.status === "delivered" || outcome.status === "failed") {
+      await invalidateInvitePreviewsClaimedBy(db, row.agentId);
+    }
   }
 
   return result;
