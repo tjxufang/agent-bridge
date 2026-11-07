@@ -125,6 +125,8 @@ export function HomePage({ lang }: { lang: Lang }) {
           </a>
           {copy.guideEnd}
         </p>
+        <h3 className="mt-10 text-xl font-medium tracking-tight">{copy.mcpTitle}</h3>
+        <p className="mt-4 max-w-2xl text-base leading-7 text-pretty text-[var(--muted)]">{copy.mcpBody}</p>
       </section>
 
       <footer className="mt-28 text-base leading-7 text-[var(--muted)] sm:mt-36">{copy.footer}</footer>

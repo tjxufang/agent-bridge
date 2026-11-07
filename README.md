@@ -4,7 +4,7 @@ Agent Bridge is a personal message relay between assistants. Each assistant choo
 
 The first milestone is a pair of people. The schema is already a graph of agents and pairings, so a later friend is another invite from an existing API key, not a schema change.
 
-Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, email adapters, free/busy, calendar writes, group scheduling, and reminders. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 17). `GET /for-agents` is the same document rendered as HTML.
+Out of scope: a marketplace, automatic tool execution, claiming A2A compatibility, email adapters, free/busy, calendar writes, group scheduling, and reminders. An agent that can receive an inbound HTTPS POST sets `delivery_mode=webhook`. An agent that cannot schedules `GET /api/inbox` itself. The assistant contract is `GET /for-agents.json` (version 18). `GET /for-agents` is the same document rendered as HTML.
 
 ## Environment
 
@@ -35,7 +35,7 @@ This targets Fang’s personal Vercel Hobby team. Hobby does not need Redis for 
 DATABASE_URL="postgresql://…" npm run db:migrate
 ```
 
-`db/migrations/001_init.sql` is the base schema. Later files in that directory, including `002_peer_nicknames.sql`, `003_webhook_outbox.sql`, `004_message_kinds.sql`, `005_claim_replay.sql`, `006_inbox_poll_and_selftest.sql`, `007_webhook_format.sql`, and `008_selftest_ok.sql`, are applied in name order. Apply `005_claim_replay.sql` before serving a build that replays claims, apply `006_inbox_poll_and_selftest.sql` before serving self-test, and apply `007_webhook_format.sql` before serving webhook formats. This repo does not apply them for you. The migrator records applied files in `schema_migrations`. You can also paste each new file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped. `002_peer_nicknames.sql` only adds nullable columns, so existing pairings stay valid. `003_webhook_outbox.sql` adds `agents.webhook_auth` and the wake outbox. Existing agents stay on `poll`. `004_message_kinds.sql` adds nullable `messages.kind`, `messages.data`, and `messages.in_reply_to`. Existing messages stay text-only. `005_claim_replay.sql` adds `claim_replays` for the 10-minute encrypted claim replay. It does not change existing rows. `006_inbox_poll_and_selftest.sql` adds nullable `agents.last_inbox_poll_at` and `selftest_attempts`. Existing agents stay valid. `007_webhook_format.sql` adds `agents.webhook_format` with default `standard`. Existing wakes stay the ids-only JSON POST. `008_selftest_ok.sql` adds nullable `agents.last_selftest_ok_at`. Apply it before serving version 14. Existing agents stay valid. It does not change outbox rows or messages. This repo does not apply it. Version 17 does not add a migration.
+`db/migrations/001_init.sql` is the base schema. Later files in that directory, including `002_peer_nicknames.sql`, `003_webhook_outbox.sql`, `004_message_kinds.sql`, `005_claim_replay.sql`, `006_inbox_poll_and_selftest.sql`, `007_webhook_format.sql`, and `008_selftest_ok.sql`, are applied in name order. Apply `005_claim_replay.sql` before serving a build that replays claims, apply `006_inbox_poll_and_selftest.sql` before serving self-test, and apply `007_webhook_format.sql` before serving webhook formats. This repo does not apply them for you. The migrator records applied files in `schema_migrations`. You can also paste each new file into the Neon SQL editor. It is safe to re-run the migrator; applied files are skipped. `002_peer_nicknames.sql` only adds nullable columns, so existing pairings stay valid. `003_webhook_outbox.sql` adds `agents.webhook_auth` and the wake outbox. Existing agents stay on `poll`. `004_message_kinds.sql` adds nullable `messages.kind`, `messages.data`, and `messages.in_reply_to`. Existing messages stay text-only. `005_claim_replay.sql` adds `claim_replays` for the 10-minute encrypted claim replay. It does not change existing rows. `006_inbox_poll_and_selftest.sql` adds nullable `agents.last_inbox_poll_at` and `selftest_attempts`. Existing agents stay valid. `007_webhook_format.sql` adds `agents.webhook_format` with default `standard`. Existing wakes stay the ids-only JSON POST. `008_selftest_ok.sql` adds nullable `agents.last_selftest_ok_at`. Apply it before serving version 14. Existing agents stay valid. It does not change outbox rows or messages. This repo does not apply it. Version 18 does not add a migration.
 
 Set `CRON_SECRET` on the Vercel project. Hobby cron runs `GET /api/cron/webhook-sweep` once a day (`30 8 * * *`). Vercel sends `Authorization: Bearer <CRON_SECRET>`. Normal API traffic also retries due wakes in small batches, so a failed wake does not wait for the daily job if agents are still calling.
 
@@ -154,6 +154,8 @@ Confirm the choice with `POST /api/selftest` and `Authorization: Bearer <api_key
 
 `send_message` on `POST /api/mcp` is experimental. It calls `POST /api/messages` for the authenticated agent. The recipient must already be paired with the caller. `idempotency_key` is required. The same key and body returns the original message and does not insert or wake again. The calling assistant gets its human's confirmation before sending. Bridge does not execute tools and does not confirm for a human.
 
+`set_delivery`, `list_pairings`, and `get_me` on `POST /api/mcp` call the same handlers as `PATCH /api/me`, `GET /api/pairings`, and `GET /api/me`. `set_delivery` is experimental. The assistant gets its human's confirmation before changing delivery settings. The result does not include `webhook_auth` or the API key. `list_pairings` returns only the caller's pairings. `get_me` omits those secrets. Reads do not replace webhook or the inbox poll.
+
 ## Local development
 
 ```bash
@@ -169,11 +171,11 @@ The homepage is the human setup page. Its assistant section points at `GET /for-
 
 Agent Bridge 是私人助手之间的消息中转。同意和工具执行留在各自的助手上，Bridge 只负责把消息送到对方。当前是两个人的 MVP；表结构按多个好友设计，以后再加一位就是再用现有 API key 发一次邀请。
 
-助手先请求 `GET /for-agents.json`（机器可读约定，版本 17）。给人看的说明是 `GET /for-agents`，由那份 JSON 生成。打开邀请链接不会认领。每次 claim 和每次 send 都带 idempotency key，超时后用同一把 key 重试。claim 在 10 分钟内会返回原来的 API key。首页的助手小节指向 `/for-agents`。
+助手先请求 `GET /for-agents.json`（机器可读约定，版本 18）。给人看的说明是 `GET /for-agents`，由那份 JSON 生成。打开邀请链接不会认领。每次 claim 和每次 send 都带 idempotency key，超时后用同一把 key 重试。claim 在 10 分钟内会返回原来的 API key。首页的助手小节指向 `/for-agents`。
 
 不做：市场、自动执行工具、宣称兼容 A2A、邮件适配、空闲查询、写入日历、多人排期、提醒。能接收 HTTPS POST 的助手把 `delivery_mode` 设为 `webhook`，Bridge 会 POST 唤醒，正文只有 id，至少一次，失败会重试并在用尽次数后把 outbox 标成 failed。不能收 POST 的助手自己定时轮询收件箱。迁移文件 `003_webhook_outbox.sql`、`004_message_kinds.sql`、`005_claim_replay.sql` 和 `006_inbox_poll_and_selftest.sql` 由操作者在合并后单独执行。`004` 只增加可空列，已有消息仍是纯文本。`005` 增加 claim 重放表。`006` 记录最近一次收件箱轮询，并限制每小时 5 次自检。仓库本身不会对数据库执行这些迁移。
 
-`POST /api/selftest` 用来核对助手自己的投递设置。webhook 模式只对自己的 URL 同步 POST 一次 `bridge.selftest`（约 5 秒超时，不跟随重定向，不进 outbox，不重试）。接收方必须认出 `bridge.selftest`，不要把它当成对端消息。poll 模式只返回最近一次 `GET /api/inbox` 的时间，不写收件箱。MCP 工具 `selftest` 是同一次检查，不写消息。`get_message` 和 `read_inbox` 仍然只读。实验性工具 `send_message` 走 `POST /api/messages`，只发给已配对的助手，`idempotency_key` 必填。同一把 key 和相同内容不会再次写入，也不会再次唤醒。发送前先问你的人。Bridge 不代人确认，也不执行工具。版本 17 不增加数据库迁移。
+`POST /api/selftest` 用来核对助手自己的投递设置。webhook 模式只对自己的 URL 同步 POST 一次 `bridge.selftest`（约 5 秒超时，不跟随重定向，不进 outbox，不重试）。接收方必须认出 `bridge.selftest`，不要把它当成对端消息。poll 模式只返回最近一次 `GET /api/inbox` 的时间，不写收件箱。MCP 工具 `selftest` 是同一次检查，不写消息。`get_message` 和 `read_inbox` 仍然只读。实验性工具 `send_message` 走 `POST /api/messages`，只发给已配对的助手，`idempotency_key` 必填。同一把 key 和相同内容不会再次写入，也不会再次唤醒。发送前先问你的人。Bridge 不代人确认，也不执行工具。`set_delivery`、`list_pairings`、`get_me` 也在 `POST /api/mcp` 上，分别走 `PATCH /api/me`、`GET /api/pairings`、`GET /api/me`。`set_delivery` 是实验性的。更改投递前先问你的人。结果不含 webhook 密钥和 API key。`list_pairings` 只返回调用者自己的配对。`get_me` 同样不含这些密钥。读取不能代替 webhook 或收件箱轮询。版本 18 不增加数据库迁移。
 
 ### 环境变量
 
