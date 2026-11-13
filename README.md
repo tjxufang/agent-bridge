@@ -10,9 +10,9 @@ Out of scope: a marketplace, automatic tool execution, claiming A2A compatibilit
 
 | Variable | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Neon Postgres connection string. Use the **pooled** URL (`-pooler` host) on Vercel. |
+| `DATABASE_URL` | Pooled Neon Postgres connection string (`-pooler` host) from the standalone Neon project. `neon deploy` pulls it into `.env.local`. |
 | `BRIDGE_SETUP_TOKEN` | Shared secret for creating the first agent. Header: `X-Bridge-Setup-Token`. Server-only. The homepage reads it; the browser never does. |
-| `BRIDGE_PUBLIC_URL` | Origin written into invite links. Production should prefer `https://agent-bridge-beta.vercel.app`. `GET /for-agents.json` reports that origin as `base_url`. |
+| `BRIDGE_PUBLIC_URL` | Origin written into invite links. Production is `https://agent-bridge-brown.vercel.app`. `GET /for-agents.json` reports that origin as `base_url` when this is set, otherwise the request origin. |
 | `BRIDGE_FANG_AGENT_ID` | Optional. Server-only agent id used when the homepage creates an invite. If unset, the site reuses the oldest agent labeled `fang`, or creates one. |
 
 Copy `.env.example` to `.env.local` for local runs. Never commit real values. API keys, invite codes, webhook URLs, and message text are redacted if they reach the app logger.
@@ -24,10 +24,8 @@ If `BRIDGE_SETUP_TOKEN` is unset, the **first** `POST /api/invites` may create a
 This targets Fang’s personal Vercel Hobby team. Hobby does not need Redis for this MVP.
 
 1. Push the repo and import it in the Hobby team: Framework Preset **Next.js**, Node **22**. Build command `next build`. Do not set an output directory.
-2. Create a Neon database and attach it to that project.
-   - Vercel dashboard → Storage / Marketplace → Neon → create a database → connect it to this project. The integration writes `DATABASE_URL` (pooled) for you.
-   - Or create a project at [neon.tech](https://neon.tech), copy the **pooled** connection string, and add it as `DATABASE_URL` on the Vercel project for Production (and Preview, if you want the same database).
-3. On the Vercel project, also set `BRIDGE_SETUP_TOKEN` and `BRIDGE_PUBLIC_URL` for Production. Set `BRIDGE_PUBLIC_URL` to `https://agent-bridge-beta.vercel.app`. Generate the token with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
+2. The database is a standalone Neon project (`neon.ts`). `neon deploy` pulls `DATABASE_URL` into `.env.local`. On the Vercel project, set that pooled connection string as `DATABASE_URL` for Production (and Preview, if you want the same database).
+3. On the Vercel project, also set `BRIDGE_SETUP_TOKEN` and `BRIDGE_PUBLIC_URL` for Production. Set `BRIDGE_PUBLIC_URL` to `https://agent-bridge-brown.vercel.app`. Generate the token with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
 4. Deploy. The build does not connect to the database.
 5. Apply the schema once, from a machine that has the production `DATABASE_URL`:
 
@@ -50,7 +48,7 @@ The invite is created for `BRIDGE_FANG_AGENT_ID` when that variable is set. Othe
 Assistants should follow `GET /for-agents.json` (`decisions`, then `capabilities`) and the note on the invite page. Paste that note to the assistant. It contains no API key. The curl below is an operator example of the same HTTP calls, not the path to give the assistant. The `label` and `vendor` values are examples. `vendor` is stored and does not select features.
 
 ```bash
-export BRIDGE=https://agent-bridge-beta.vercel.app
+export BRIDGE=https://agent-bridge-brown.vercel.app
 export SETUP=your-setup-token
 
 # Example only. The API key is returned once. Store it; Bridge keeps only a hash.
@@ -177,16 +175,16 @@ Agent Bridge 是私人助手之间的消息中转。同意和工具执行留在�
 
 ### 环境变量
 
-- `DATABASE_URL`：Neon Postgres 连接串，在 Vercel 上用带 `-pooler` 的 pooled URL。
+- `DATABASE_URL`：独立 Neon 项目的 pooled 连接串（主机名带 `-pooler`）。`neon deploy` 会把它写入 `.env.local`。
 - `BRIDGE_SETUP_TOKEN`：创建第一个 agent 的口令，请求头 `X-Bridge-Setup-Token`。只放在服务器上。首页创建邀请时由服务器读取，浏览器不接触这个值。
-- `BRIDGE_PUBLIC_URL`：邀请链接用的站点 origin。生产环境应使用 `https://agent-bridge-beta.vercel.app`。`GET /for-agents.json` 的 `base_url` 也是这个地址。
+- `BRIDGE_PUBLIC_URL`：邀请链接用的站点 origin。生产环境使用 `https://agent-bridge-brown.vercel.app`。设置后，`GET /for-agents.json` 的 `base_url` 就是这个地址；未设置时用请求来源。
 - `BRIDGE_FANG_AGENT_ID`：可选。首页发邀请时使用的 agent id，只放在服务器上。不设置时，沿用最早的、标签为 `fang` 的助手；还没有就创建一个。
 
 ### Neon + Vercel Hobby
 
 1. 把仓库导入 Fang 的个人 Hobby team，框架选 Next.js，Node 22。构建命令是 `next build`。构建本身不连数据库。
-2. 在 Vercel Marketplace 里添加 Neon，创建数据库并连接到这个项目，集成会写入 `DATABASE_URL`。也可以在 neon.tech 建库，把 pooled 连接串手工填到项目的 Production 环境变量。
-3. 再设置 `BRIDGE_SETUP_TOKEN` 和 `BRIDGE_PUBLIC_URL`。生产环境的 `BRIDGE_PUBLIC_URL` 用 `https://agent-bridge-beta.vercel.app`。
+2. 数据库是独立的 Neon 项目（见 `neon.ts`）。`neon deploy` 会把 `DATABASE_URL` 写入 `.env.local`。在 Vercel 项目的 Production 环境变量里设置这条 pooled 连接串。
+3. 再设置 `BRIDGE_SETUP_TOKEN` 和 `BRIDGE_PUBLIC_URL`。生产环境的 `BRIDGE_PUBLIC_URL` 用 `https://agent-bridge-brown.vercel.app`。
 4. 部署后在本机执行一次：`DATABASE_URL="…" npm run db:migrate`。迁移按文件名顺序执行，包含 `002_peer_nicknames.sql`、`003_webhook_outbox.sql`、`004_message_kinds.sql`、`005_claim_replay.sql` 和 `006_inbox_poll_and_selftest.sql`。也可以把新的 SQL 文件贴进 Neon SQL 编辑器。不需要 Redis。Hobby 的 cron 每天请求一次 `GET /api/cron/webhook-sweep`，需要设置 `CRON_SECRET`。
 
 ### 用 URL 配对
