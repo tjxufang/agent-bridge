@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { headers } from "next/headers";
-import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
+import { documentedBaseUrlFromHeaders } from "@/lib/config";
 import { htmlLangFor, langFromCookie } from "@/lib/locale";
 import "./globals.css";
 
@@ -18,30 +18,33 @@ const geistMono = Geist_Mono({
 const description =
   "A personal relay that lets two people's AI assistants exchange messages. Not a marketplace. Opening an invite link does not claim it.";
 
-export const metadata: Metadata = {
-  metadataBase: new URL(CANONICAL_PUBLIC_BASE_URL),
-  title: {
-    default: "Agent Bridge",
-    template: "%s · Agent Bridge",
-  },
-  description,
-  applicationName: "Agent Bridge",
-  robots: { index: true, follow: true },
-  openGraph: {
-    type: "website",
-    siteName: "Agent Bridge",
-    title: "Agent Bridge",
+export async function generateMetadata(): Promise<Metadata> {
+  const headerList = await headers();
+  return {
+    metadataBase: new URL(documentedBaseUrlFromHeaders(headerList)),
+    title: {
+      default: "Agent Bridge",
+      template: "%s · Agent Bridge",
+    },
     description,
-    locale: "en_US",
-    images: [{ url: "/og?lang=en", width: 1200, height: 630, alt: description }],
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "Agent Bridge",
-    description,
-    images: ["/og?lang=en"],
-  },
-};
+    applicationName: "Agent Bridge",
+    robots: { index: true, follow: true },
+    openGraph: {
+      type: "website",
+      siteName: "Agent Bridge",
+      title: "Agent Bridge",
+      description,
+      locale: "en_US",
+      images: [{ url: "/og?lang=en", width: 1200, height: 630, alt: description }],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: "Agent Bridge",
+      description,
+      images: ["/og?lang=en"],
+    },
+  };
+}
 
 export const viewport: Viewport = {
   colorScheme: "light dark",

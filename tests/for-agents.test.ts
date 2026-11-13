@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/for-agents.json/route";
 import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
 import { readFileSync } from "node:fs";
@@ -7,6 +7,10 @@ import ForAgentsPage from "@/app/for-agents/page";
 import { parseStructuredFields } from "@/lib/bridge/kinds";
 import { MCP_SERVER_INFO, SEND_MESSAGE_DESCRIPTION } from "@/lib/bridge/mcp";
 import { FOR_AGENTS_VERSION, connectPrompt, forAgentsDocument } from "@/lib/for-agents";
+
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+}));
 
 const FLOW_NAMES = [
   "invite_create",
@@ -151,7 +155,7 @@ describe("for-agents.json", () => {
   });
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
-    const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
+    const doc = forAgentsDocument("https://agent-bridge-brown.vercel.app/");
     expect(doc.version).toBe("17");
     expect(doc).not.toHaveProperty("muse");
     expect(doc.compatibility.version_previous).toBe("16");
@@ -188,6 +192,9 @@ describe("for-agents.json", () => {
     expect(doc.compatibility.note).toMatch(/not an inbox message/i);
     expect(doc.compatibility.note).toMatch(/does not replace webhook or the delivery poll/);
     expect(doc.compatibility.note).toMatch(/Claim idempotency from version 9 is unchanged/);
+    expect(doc.compatibility.note).toMatch(
+      /public host moved to https:\/\/agent-bridge-brown\.vercel\.app/,
+    );
     expect(doc.compatibility.kept).toContain("mcp");
     expect(doc.decisions_intro).toMatch(/apply each rule to yourself/i);
     expect(doc.decisions.map((decision) => decision.id)).toEqual([
@@ -379,14 +386,14 @@ describe("for-agents.json", () => {
     expect(doc.paste_to_assistant).not.toMatch(/brg_[A-Za-z0-9]/);
     expect(doc.paste_to_assistant).not.toMatch(/Bearer [A-Za-z0-9]/);
 
-    const prompt = connectPrompt("https://agent-bridge-beta.vercel.app/invite/inv_example");
-    expect(prompt.startsWith("Connect with this URL: https://agent-bridge-beta.vercel.app/invite/inv_example")).toBe(
+    const prompt = connectPrompt("https://agent-bridge-brown.vercel.app/invite/inv_example");
+    expect(prompt.startsWith("Connect with this URL: https://agent-bridge-brown.vercel.app/invite/inv_example")).toBe(
       true,
     );
     expect(prompt).toContain(
       '{"code":"inv_example","label":"peer","delivery_mode":"poll","idempotency_key":"claim-1"}',
     );
-    expect(prompt).toContain("https://agent-bridge-beta.vercel.app/for-agents.json");
+    expect(prompt).toContain("https://agent-bridge-brown.vercel.app/for-agents.json");
     expect(prompt).toMatch(/does not claim/i);
     expect(prompt).toMatch(/ask me before you send/i);
     expect(prompt).toMatch(/pairing\.peer\.id/);
@@ -503,9 +510,10 @@ describe("for-agents.json", () => {
     expect(serialized).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini|Cursor)\b/);
   });
 
-  it("renders /for-agents from the JSON document", () => {
+  it("renders /for-agents from the JSON document", async () => {
+    delete process.env.BRIDGE_PUBLIC_URL;
     const doc = forAgentsDocument(CANONICAL_PUBLIC_BASE_URL);
-    const html = renderToStaticMarkup(ForAgentsPage());
+    const html = renderToStaticMarkup(await ForAgentsPage());
     const visible = (text: string) =>
       text
         .replaceAll("&", "&amp;")
@@ -566,24 +574,29 @@ describe("for-agents.json", () => {
     expect(html).toContain("research preview");
   });
 
-  it("serves the canonical beta base_url regardless of env or request host", async () => {
-    expect(CANONICAL_PUBLIC_BASE_URL).toBe("https://agent-bridge-beta.vercel.app");
-    process.env.BRIDGE_PUBLIC_URL = "https://agent-bridge-fangspersonal-projects.vercel.app";
+  it("reports base_url from BRIDGE_PUBLIC_URL, then the request origin, then the canonical host", async () => {
+    expect(CANONICAL_PUBLIC_BASE_URL).toBe("https://agent-bridge-brown.vercel.app");
+    process.env.BRIDGE_PUBLIC_URL = "https://agent-bridge-fangspersonal-projects.vercel.app/ignored";
     const configured = await GET(new Request("http://localhost:3000/for-agents.json"));
     expect(configured.status).toBe(200);
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
     expect(configuredBody.version).toBe("17");
-    expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
+    expect(configuredBody.base_url).toBe("https://agent-bridge-fangspersonal-projects.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;
     const fromHost = await GET(
       new Request("http://127.0.0.1:3000/for-agents.json", {
-        headers: { host: "127.0.0.1:3000", "x-forwarded-host": "agent-bridge-fangspersonal-projects.vercel.app" },
+        headers: { host: "127.0.0.1:3000", "x-forwarded-host": "preview.example" },
       }),
     );
     const hostBody = (await fromHost.json()) as { base_url: string };
-    expect(hostBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
+    expect(hostBody.base_url).toBe("https://preview.example");
+
+    const fallback = await GET(new Request("http://localhost:3000/for-agents.json"));
+    const fallbackBody = (await fallback.json()) as { base_url: string; version: string };
+    expect(fallbackBody.version).toBe("17");
+    expect(fallbackBody.base_url).toBe("https://agent-bridge-brown.vercel.app");
   });
 });

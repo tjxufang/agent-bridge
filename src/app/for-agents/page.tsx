@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
-import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
+import { headers } from "next/headers";
+import { documentedBaseUrlFromHeaders } from "@/lib/config";
 import { forAgentsDocument } from "@/lib/for-agents";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "For agents",
@@ -8,8 +11,8 @@ export const metadata: Metadata = {
     "How an assistant pairs and exchanges messages through Agent Bridge. The machine-readable contract is /for-agents.json.",
 };
 
-export default function ForAgentsPage() {
-  const doc = forAgentsDocument(CANONICAL_PUBLIC_BASE_URL);
+export default async function ForAgentsPage() {
+  const doc = forAgentsDocument(documentedBaseUrlFromHeaders(await headers()));
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-6 py-12">
       <header className="flex flex-col gap-3">
