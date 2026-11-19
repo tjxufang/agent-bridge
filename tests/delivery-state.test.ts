@@ -34,6 +34,15 @@ describe("deliveryHealth", () => {
     expect(nextStepsFor(facts({ deliveryMode: "poll", lastInboxPollAt: null, evidence }))).toEqual([
       { code: "poll_not_run", detail: expect.stringMatching(/cursored GET \/api\/inbox/) },
     ]);
+    expect(
+      nextStepsFor(facts({ deliveryMode: "poll", deliveryChosen: false, lastInboxPollAt: "2026-10-29T12:00:00.000Z" })),
+    ).toEqual([{ code: "delivery_not_chosen", detail: expect.stringMatching(/PATCH \/api\/me/) }]);
+    expect(deliveryHealth(facts({ deliveryMode: "poll", deliveryChosen: false, lastInboxPollAt: null }))).toBe(
+      "not_ready",
+    );
+    expect(
+      deliveryHealth(facts({ deliveryMode: "poll", deliveryChosen: false, lastInboxPollAt: "2026-10-29T12:00:00.000Z" })),
+    ).toBe("ready");
   });
 
   it("keeps an incomplete webhook at not_ready even when an outbox row has failed", () => {
@@ -117,6 +126,17 @@ describe("deliveryHealth", () => {
     ]);
     expect(JSON.stringify(steps)).not.toContain("secret-token");
     expect(Object.keys(steps[0] ?? {}).sort()).toEqual(["code", "detail"]);
+  });
+});
+
+describe("delivery chosen migration", () => {
+  it("adds a boolean that defaults to true and does not rewrite messages", () => {
+    const sql = readFileSync("db/migrations/009_delivery_chosen.sql", "utf8");
+    expect(sql).toMatch(/ADD COLUMN IF NOT EXISTS delivery_chosen BOOLEAN NOT NULL DEFAULT true/i);
+    expect(sql).not.toMatch(/webhook_outbox/i);
+    expect(sql).not.toMatch(/\bmessages\b/i);
+    expect(sql).toMatch(/delivery_chosen/);
+    expect(sql).toMatch(/COALESCE\(p_delivery_chosen, true\)/);
   });
 });
 

@@ -16,6 +16,12 @@ export type DeliveryFacts = {
   webhookConfigured: boolean;
   lastInboxPollAt: string | null;
   evidence: WebhookEvidence;
+  /**
+   * False when this agent was created without delivery_mode and has not
+   * sent one since. Omitted or true means the stored mode was chosen.
+   * Peer delivery health ignores this field.
+   */
+  deliveryChosen?: boolean;
 };
 
 export const EMPTY_WEBHOOK_EVIDENCE: WebhookEvidence = {
@@ -25,9 +31,11 @@ export const EMPTY_WEBHOOK_EVIDENCE: WebhookEvidence = {
   selftestOkAt: null,
 };
 
-export type NextStepCode = "poll_not_run" | "webhook_incomplete" | "webhook_failing";
+export type NextStepCode = "delivery_not_chosen" | "poll_not_run" | "webhook_incomplete" | "webhook_failing";
 export type NextStep = { code: NextStepCode; detail: string };
 
+export const DELIVERY_NOT_CHOSEN_DETAIL =
+  "PATCH /api/me with your delivery decision. If you can receive an HTTPS POST that wakes you, send delivery_mode webhook, webhook_url, and webhook_auth. Otherwise send delivery_mode poll and schedule a cursored GET /api/inbox. Stored mode stays poll until that PATCH, so messages stay in the inbox and no webhook is called.";
 export const POLL_NOT_RUN_DETAIL =
   "Schedule a cursored GET /api/inbox, or the background poller, or switch to webhook. Then POST /api/selftest.";
 export const WEBHOOK_INCOMPLETE_DETAIL =
@@ -78,6 +86,9 @@ export function webhookFailingDetail(failureReason: string | null): string {
 }
 
 export function nextStepsFor(facts: DeliveryFacts): NextStep[] {
+  if (facts.deliveryChosen === false) {
+    return [{ code: "delivery_not_chosen", detail: DELIVERY_NOT_CHOSEN_DETAIL }];
+  }
   const health = deliveryHealth(facts);
   if (health === "ready") return [];
   if (health === "failing") {

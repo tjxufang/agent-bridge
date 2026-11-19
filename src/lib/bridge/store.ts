@@ -1,5 +1,5 @@
 import type { Db, Row } from "@/lib/db";
-import type { DeliveryFacts } from "@/lib/bridge/delivery-state";
+import { deliveryHealth, type DeliveryFacts, type DeliveryHealth } from "@/lib/bridge/delivery-state";
 import { webhookFormatAdapter, webhookFormatOrStandard } from "@/lib/bridge/webhook-formats/registry";
 import type { WebhookFormat } from "@/lib/bridge/webhook-formats/types";
 
@@ -14,6 +14,8 @@ export type Agent = {
   label: string;
   vendor: string | null;
   deliveryMode: DeliveryMode;
+  /** False when create omitted delivery_mode and no later PATCH sent one. */
+  deliveryChosen: boolean;
   webhookUrl: string | null;
   /** Wake body format. standard matches the original ids-only POST. */
   webhookFormat: WebhookFormat;
@@ -78,11 +80,72 @@ export type Message = {
   delivery: Delivery;
 };
 
+/** Delivery inputs for the agent that claimed the invite. No URLs, secrets, or errors. */
+export type InvitePeerFacts = {
+  deliveryMode: DeliveryMode;
+  webhookConfigured: boolean;
+  lastInboxPollAt: string | null;
+  failedAt: string | null;
+  deliveredAt: string | null;
+  selftestOkAt: string | null;
+};
+
+/** Row facts for an invite preview. Status is derived at read time so expiry can pass while cached. */
+export type InviteFacts = {
+  expiresAt: string;
+  claimed: boolean;
+  pairingStatus: PairingStatus | null;
+  inviter: { label: string; displayName: string };
+  peer: InvitePeerFacts | null;
+};
+
 export type InvitePreview = {
-  status: "open" | "claimed" | "expired";
+  status: "open" | "claimed" | "expired" | "revoked";
   expiresAt: string;
   inviter: { label: string; displayName: string };
+  /**
+   * Set when status is claimed. Same value as pairing peer_delivery / next_steps:
+   * deliveryHealth of the claiming agent. Null when the invite is open, expired,
+   * or the pairing was revoked.
+   */
+  peerDelivery: DeliveryHealth | null;
 };
+
+function asPairingStatus(value: unknown): PairingStatus | null {
+  if (value === "pending_ack" || value === "paired" || value === "revoked") return value;
+  return null;
+}
+
+/** Derive the public preview. peer_delivery is deliveryHealth; revoked omits it. */
+export function invitePreviewFromFacts(facts: InviteFacts, now = Date.now()): InvitePreview {
+  const expiry = Date.parse(facts.expiresAt);
+  const expired = Number.isFinite(expiry) && expiry <= now;
+  let status: InvitePreview["status"];
+  if (facts.pairingStatus === "revoked") status = "revoked";
+  else if (facts.claimed) status = "claimed";
+  else if (expired) status = "expired";
+  else status = "open";
+  const peerDelivery =
+    status === "claimed" && facts.peer
+      ? deliveryHealth({
+          deliveryMode: facts.peer.deliveryMode,
+          webhookConfigured: facts.peer.webhookConfigured,
+          lastInboxPollAt: facts.peer.lastInboxPollAt,
+          evidence: {
+            failedAt: facts.peer.failedAt,
+            failureReason: null,
+            deliveredAt: facts.peer.deliveredAt,
+            selftestOkAt: facts.peer.selftestOkAt,
+          },
+        })
+      : null;
+  return {
+    status,
+    expiresAt: facts.expiresAt,
+    inviter: facts.inviter,
+    peerDelivery,
+  };
+}
 
 function asString(value: unknown): string {
   if (typeof value === "string") return value;
@@ -132,6 +195,7 @@ function mapAgent(row: Row): Agent {
     label: asString(row.label),
     vendor: row.vendor == null ? null : asString(row.vendor),
     deliveryMode: asMode(row.delivery_mode),
+    deliveryChosen: row.delivery_chosen == null ? true : asBool(row.delivery_chosen),
     webhookUrl: row.webhook_url == null ? null : asString(row.webhook_url),
     webhookFormat: webhookFormatOrStandard(row.webhook_format),
     webhookAuthSet: asBool(row.webhook_auth_set),
@@ -141,7 +205,7 @@ function mapAgent(row: Row): Agent {
 }
 
 const AGENT_COLUMNS = `
-  a.id, a.user_id, a.label, a.vendor, a.delivery_mode, a.webhook_url, a.webhook_format,
+  a.id, a.user_id, a.label, a.vendor, a.delivery_mode, a.delivery_chosen, a.webhook_url, a.webhook_format,
   (a.webhook_auth IS NOT NULL) AS webhook_auth_set,
   a.api_key_prefix, a.created_at, u.display_name
 `;
@@ -253,6 +317,7 @@ export async function updateAgentDelivery(
   if (patch.deliveryMode !== undefined) {
     params.push(patch.deliveryMode);
     sets.push(`delivery_mode = $${params.length}`);
+    sets.push(`delivery_chosen = true`);
   }
   if (patch.webhookUrl !== undefined) {
     params.push(patch.webhookUrl);
@@ -278,6 +343,7 @@ export async function createAgentAndInvite(
     label: string;
     vendor: string | null;
     deliveryMode: DeliveryMode;
+    deliveryChosen: boolean;
     webhookUrl: string | null;
     apiKeyHash: string;
     apiKeyPrefix: string;
@@ -292,14 +358,14 @@ export async function createAgentAndInvite(
      ),
      new_agent AS (
        INSERT INTO agents (
-         user_id, label, vendor, delivery_mode, webhook_url, api_key_hash, api_key_prefix
+         user_id, label, vendor, delivery_mode, delivery_chosen, webhook_url, api_key_hash, api_key_prefix
        )
-       SELECT id, $2, $3, $4, $5, $6, $7 FROM new_user
+       SELECT id, $2, $3, $4, $5, $6, $7, $8 FROM new_user
        RETURNING id
      ),
      inv AS (
        INSERT INTO invites (code_hash, code_prefix, created_by_agent_id, expires_at)
-       SELECT $8, $9, id, $10::timestamptz FROM new_agent
+       SELECT $9, $10, id, $11::timestamptz FROM new_agent
        RETURNING expires_at
      )
      SELECT new_agent.id AS agent_id, inv.expires_at
@@ -309,6 +375,7 @@ export async function createAgentAndInvite(
       input.label,
       input.vendor,
       input.deliveryMode,
+      input.deliveryChosen,
       input.webhookUrl,
       input.apiKeyHash,
       input.apiKeyPrefix,
@@ -342,27 +409,9 @@ export async function createInvite(
 }
 
 export async function previewInvite(db: Db, codeHash: string): Promise<InvitePreview | null> {
-  const rows = await db.query(
-    `SELECT i.expires_at, i.claimed_at, a.label AS inviter_label, u.display_name
-     FROM invites i
-     JOIN agents a ON a.id = i.created_by_agent_id
-     JOIN users u ON u.id = a.user_id
-     WHERE i.code_hash = $1`,
-    [codeHash],
-  );
-  const row = rows[0];
-  if (!row) return null;
-  const expiresAt = asIso(row.expires_at) ?? new Date(0).toISOString();
-  const claimed = row.claimed_at != null;
-  const expired = new Date(expiresAt).getTime() <= Date.now();
-  return {
-    status: claimed ? "claimed" : expired ? "expired" : "open",
-    expiresAt,
-    inviter: {
-      label: asString(row.inviter_label),
-      displayName: asString(row.display_name),
-    },
-  };
+  const facts = await readInviteFacts(db, codeHash);
+  if (!facts) return null;
+  return invitePreviewFromFacts(facts);
 }
 
 export async function inviteClaimTarget(
@@ -403,6 +452,7 @@ export async function claimInviteOnce(
     label: string;
     vendor: string | null;
     deliveryMode: DeliveryMode;
+    deliveryChosen: boolean;
     webhookUrl: string | null;
     apiKeyHash: string;
     apiKeyPrefix: string;
@@ -417,7 +467,7 @@ export async function claimInviteOnce(
     `SELECT outcome, replay_nonce, replay_ciphertext
      FROM bridge_claim_with_replay(
        $1, $2, $3, $4, $5, $6, $7, $8, $9,
-       $10::uuid, $11::uuid, $12::uuid, $13, $14
+       $10::uuid, $11::uuid, $12::uuid, $13, $14, $15
      )`,
     [
       input.codeHash,
@@ -434,6 +484,7 @@ export async function claimInviteOnce(
       input.pairingId,
       input.replayNonce,
       input.replayCiphertext,
+      input.deliveryChosen,
     ],
   );
   const row = rows[0];
@@ -489,6 +540,85 @@ function mapPairing(row: Row, viewerId: string): Pairing {
       },
     },
   };
+}
+
+function mapInviteFacts(row: Row): InviteFacts {
+  const claimed = row.claimed_at != null;
+  const peer =
+    claimed && row.peer_delivery_mode != null
+      ? {
+          deliveryMode: asMode(row.peer_delivery_mode),
+          webhookConfigured: asBool(row.peer_webhook_configured),
+          lastInboxPollAt: asIso(row.peer_last_inbox_poll_at),
+          failedAt: asIso(row.peer_failed_at),
+          deliveredAt: asIso(row.peer_delivered_at),
+          selftestOkAt: asIso(row.peer_last_selftest_ok_at),
+        }
+      : null;
+  return {
+    expiresAt: asIso(row.expires_at) ?? new Date(0).toISOString(),
+    claimed,
+    pairingStatus: asPairingStatus(row.pairing_status),
+    inviter: {
+      label: asString(row.inviter_label),
+      displayName: asString(row.inviter_display_name),
+    },
+    peer,
+  };
+}
+
+/**
+ * Invite preview facts. webhook_url and webhook_auth are only tested for presence.
+ * last_error is not selected. The claimant's label and id are not selected.
+ */
+export async function readInviteFacts(db: Db, codeHash: string): Promise<InviteFacts | null> {
+  const rows = await db.query(
+    `SELECT
+       i.expires_at,
+       i.claimed_at,
+       inviter.label AS inviter_label,
+       u.display_name AS inviter_display_name,
+       pairing.status AS pairing_status,
+       peer.delivery_mode AS peer_delivery_mode,
+       (
+         peer.webhook_url IS NOT NULL
+         AND peer.webhook_url <> ''
+         AND peer.webhook_auth IS NOT NULL
+       ) AS peer_webhook_configured,
+       peer.last_inbox_poll_at AS peer_last_inbox_poll_at,
+       peer.last_selftest_ok_at AS peer_last_selftest_ok_at,
+       peer_fail.failed_at AS peer_failed_at,
+       peer_ok.delivered_at AS peer_delivered_at
+     FROM invites i
+     JOIN agents inviter ON inviter.id = i.created_by_agent_id
+     JOIN users u ON u.id = inviter.user_id
+     LEFT JOIN LATERAL (
+       SELECT p.status
+       FROM pairings p
+       WHERE p.invite_id = i.id
+       ORDER BY
+         CASE p.status WHEN 'paired' THEN 0 WHEN 'pending_ack' THEN 1 ELSE 2 END,
+         p.created_at DESC,
+         p.id DESC
+       LIMIT 1
+     ) pairing ON true
+     LEFT JOIN agents peer ON peer.id = i.claimed_by_agent_id
+     ${outboxEvidenceJoin("peer.id", "peer_")}
+     WHERE i.code_hash = $1`,
+    [codeHash],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return mapInviteFacts(row);
+}
+
+/** Code hashes for invites this agent claimed. Write-path cache invalidation. */
+export async function inviteCodeHashesClaimedBy(db: Db, agentId: string): Promise<string[]> {
+  const rows = await db.query<{ code_hash: string }>(
+    `SELECT code_hash FROM invites WHERE claimed_by_agent_id = $1::uuid`,
+    [agentId],
+  );
+  return rows.map((row) => asString(row.code_hash)).filter((hash) => hash.length > 0);
 }
 
 /** Newest failed row and newest delivered row for one agent. Alias is a fixed column, not input. */
@@ -927,18 +1057,31 @@ export async function lastInboxPollAt(db: Db, agentId: string): Promise<string |
   return asIso(rows[0]?.last_inbox_poll_at);
 }
 
-/** Write the poll timestamp at most once per `minIntervalSeconds`. No-op when it is already fresh. */
-export async function touchInboxPoll(db: Db, agentId: string, minIntervalSeconds: number): Promise<void> {
-  await db.query(
-    `UPDATE agents
+/**
+ * Write the poll timestamp at most once per `minIntervalSeconds`.
+ * When it writes, also return the code hash of an invite this agent claimed,
+ * so the caller can drop that preview without a second query. Null when the
+ * timestamp was already fresh, or when this agent claimed nothing.
+ */
+export async function touchInboxPoll(db: Db, agentId: string, minIntervalSeconds: number): Promise<string | null> {
+  const rows = await db.query<{ invite_code_hash: string | null }>(
+    `UPDATE agents AS a
      SET last_inbox_poll_at = now()
-     WHERE id = $1::uuid
+     WHERE a.id = $1::uuid
        AND (
-         last_inbox_poll_at IS NULL
-         OR last_inbox_poll_at < now() - ($2::int * interval '1 second')
-       )`,
+         a.last_inbox_poll_at IS NULL
+         OR a.last_inbox_poll_at < now() - ($2::int * interval '1 second')
+       )
+     RETURNING (
+       SELECT i.code_hash
+       FROM invites i
+       WHERE i.claimed_by_agent_id = a.id
+       LIMIT 1
+     ) AS invite_code_hash`,
     [agentId, minIntervalSeconds],
   );
+  const hash = rows[0]?.invite_code_hash;
+  return hash ? asString(hash) : null;
 }
 
 /** Facts for next_steps. failureReason is the raw outbox string; callers must sanitize it. */
@@ -958,6 +1101,7 @@ export async function deliveryFactsForAgent(db: Db, agent: Agent): Promise<Deliv
   const row = rows[0];
   return {
     deliveryMode: agent.deliveryMode,
+    deliveryChosen: agent.deliveryChosen !== false,
     webhookConfigured: Boolean(agent.webhookUrl) && agent.webhookAuthSet,
     lastInboxPollAt: asIso(row?.last_inbox_poll_at),
     evidence: {

@@ -21,7 +21,6 @@ import {
   listPairings,
   messageOnPairing,
   pollInbox,
-  previewInvite,
   touchInboxPoll,
   readInbox as readInboxRows,
   sendMessage,
@@ -64,6 +63,12 @@ import { selfTestForAgent } from "@/lib/bridge/selftest";
 import { isWebhookFormat, webhookFormatAdapter } from "@/lib/bridge/webhook-formats/registry";
 import type { WebhookFormat } from "@/lib/bridge/webhook-formats/types";
 import { cronAuthorized, sweepWebhookOutbox } from "@/lib/bridge/webhook";
+import {
+  invalidateInvitePreview,
+  invalidateInvitePreviewsClaimedBy,
+  loadInvitePreview,
+  toPublicInvite,
+} from "@/lib/bridge/invite-preview";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LABEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -75,6 +80,8 @@ type AgentInput = {
   displayName: string;
   vendor: string | null;
   deliveryMode: "poll" | "webhook";
+  /** False when the body omitted delivery_mode. Stored mode is still poll. */
+  deliveryChosen: boolean;
   webhookUrl: string | null;
 };
 
@@ -198,7 +205,8 @@ function parseAgentFields(body: Record<string, unknown>, requireIdentity: boolea
   }
 
   let deliveryMode: "poll" | "webhook" = "poll";
-  if (body.delivery_mode != null) {
+  const deliveryChosen = body.delivery_mode != null;
+  if (deliveryChosen) {
     if (body.delivery_mode !== "poll" && body.delivery_mode !== "webhook") {
       return jsonError(400, "bad_request", "delivery_mode must be poll or webhook");
     }
@@ -217,6 +225,7 @@ function parseAgentFields(body: Record<string, unknown>, requireIdentity: boolea
     displayName: typeof displayName === "string" ? displayName.trim() : "",
     vendor,
     deliveryMode,
+    deliveryChosen,
     webhookUrl,
   };
 }
@@ -344,6 +353,7 @@ export async function postInvite(request: Request, db: Db): Promise<Response> {
       label: fields.label,
       vendor: fields.vendor,
       deliveryMode: fields.deliveryMode,
+      deliveryChosen: fields.deliveryChosen,
       webhookUrl: fields.webhookUrl,
       apiKeyHash: apiKey.hash,
       apiKeyPrefix: apiKey.prefix,
@@ -417,6 +427,7 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
     label: fields.label,
     vendor: fields.vendor,
     deliveryMode: fields.deliveryMode,
+    deliveryChosen: fields.deliveryChosen,
     webhookUrl: fields.webhookUrl,
     webhookFormat: "standard",
     webhookAuthSet: false,
@@ -437,6 +448,7 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
       },
       nextStepsFor({
         deliveryMode: fields.deliveryMode,
+        deliveryChosen: fields.deliveryChosen,
         webhookConfigured: false,
         lastInboxPollAt: null,
         evidence: EMPTY_WEBHOOK_EVIDENCE,
@@ -451,6 +463,7 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
     label: fields.label,
     vendor: fields.vendor,
     deliveryMode: fields.deliveryMode,
+    deliveryChosen: fields.deliveryChosen,
     webhookUrl: fields.webhookUrl,
     apiKeyHash: apiKey.hash,
     apiKeyPrefix: apiKey.prefix,
@@ -480,6 +493,7 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
       agentIdFromReplay = "";
     }
     logEvent("invite.claim_replay", { agent_id: agentIdFromReplay, pairing_id: pairingIdFromReplay });
+    await invalidateInvitePreview(codeHash);
     return jsonBody(201, opened);
   }
 
@@ -489,23 +503,20 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
     inviter_agent_id: target.inviterAgentId,
   });
   await bumpInboxWatermarks([agentId, target.inviterAgentId], { pairing: true });
+  await invalidateInvitePreview(codeHash);
   return jsonBody(201, payload);
 }
 
 export async function getInvite(db: Db, code: string): Promise<Response> {
-  if (code.length < 8 || code.length > 200) return jsonError(404, "not_found", "Invite not found");
-  const preview = await previewInvite(db, sha256(code));
-  if (!preview) return jsonError(404, "not_found", "Invite not found");
-  return json(200, {
-    invite: {
-      status: preview.status,
-      expires_at: preview.expiresAt,
-      inviter: {
-        label: preview.inviter.label,
-        display_name: preview.inviter.displayName,
-      },
-    },
-  });
+  const loaded = await loadInvitePreview(db, code);
+  if (!loaded.found) {
+    const response = jsonError(404, "not_found", "Invite not found");
+    if (loaded.cacheHit) markSkippedDatabase(response);
+    return response;
+  }
+  const response = json(200, { invite: toPublicInvite(loaded.preview) });
+  if (loaded.cacheHit) markSkippedDatabase(response);
+  return response;
 }
 
 export async function getMe(request: Request, db: Db): Promise<Response> {
@@ -585,6 +596,7 @@ export async function patchMe(request: Request, db: Db): Promise<Response> {
   });
   if (!updated) return jsonError(500, "internal", "Internal error");
   await invalidateAgentAuth(updated.id);
+  await invalidateInvitePreviewsClaimedBy(db, updated.id);
   logEvent("delivery.updated", {
     agent_id: updated.id,
     delivery_mode: updated.deliveryMode,
@@ -831,7 +843,8 @@ export async function getInbox(request: Request, db: Db): Promise<Response> {
     afterId: query.afterId,
     limit: query.limit,
   });
-  await touchInboxPoll(db, agent.id, INBOX_POLL_TOUCH_INTERVAL_SECONDS);
+  const claimedInvite = await touchInboxPoll(db, agent.id, INBOX_POLL_TOUCH_INTERVAL_SECONDS);
+  if (claimedInvite) await invalidateInvitePreview(claimedInvite);
   const body = inboxPollBody(polled.messages, query.since, query.afterId);
   if (polled.markedCount > 0) {
     await bumpInboxWatermark(agent.id);

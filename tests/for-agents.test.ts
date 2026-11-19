@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/for-agents.json/route";
 import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
 import { readFileSync } from "node:fs";
@@ -13,6 +13,10 @@ import {
   SET_DELIVERY_DESCRIPTION,
 } from "@/lib/bridge/mcp";
 import { FOR_AGENTS_VERSION, connectPrompt, forAgentsDocument } from "@/lib/for-agents";
+
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+}));
 
 const FLOW_NAMES = [
   "invite_create",
@@ -157,10 +161,11 @@ describe("for-agents.json", () => {
   });
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
-    const doc = forAgentsDocument("https://agent-bridge-beta.vercel.app/");
-    expect(doc.version).toBe("18");
+    const doc = forAgentsDocument("https://agent-bridge-brown.vercel.app/");
+    expect(FOR_AGENTS_VERSION).toBe("19");
+    expect(doc.version).toBe("19");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("17");
+    expect(doc.compatibility.version_previous).toBe("18");
     expect(doc.compatibility.removed).toEqual([]);
     expect(doc.compatibility.changed).toHaveLength(1);
     expect(doc.compatibility.changed.join("\n")).toMatch(/set_delivery/);
@@ -169,17 +174,36 @@ describe("for-agents.json", () => {
     expect(doc.compatibility.changed.join("\n")).toMatch(/only the caller's pairings/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/omits secrets/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/webhook_auth/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/delivery_chosen/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/clears delivery_not_chosen/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/Omitting delivery_mode does not/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/human's confirmation/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/does not execute tools/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/does not confirm for a human/);
     expect(doc.compatibility.changed.join("\n")).toMatch(/stay as they were/);
-    expect(doc.compatibility.note).toMatch(/Version 18/);
+    expect(doc.compatibility.changed.join("\n")).not.toMatch(/\bgrok-bot\b/);
+    expect(doc.compatibility.note).toMatch(/Version 19/);
     expect(doc.compatibility.note).toMatch(/No database migration/);
+    expect(doc.compatibility.note).toMatch(/Version 18 records an omitted delivery_mode/);
+    expect(doc.compatibility.note).toMatch(/stays poll/);
+    expect(doc.compatibility.note).toMatch(/no webhook is called/);
+    expect(doc.compatibility.note).toMatch(/does not clear delivery_not_chosen/);
+    expect(doc.compatibility.note).toMatch(/Optional recipes/);
+    expect(doc.compatibility.note).toMatch(/does not detect the platform/);
+    expect(doc.compatibility.note).toMatch(/does not require a recipe/);
+    expect(doc.compatibility.note).toMatch(/optional vendor/);
     expect(doc.compatibility.note).toMatch(/Version 17 adds experimental MCP send_message/);
     expect(doc.compatibility.note).toMatch(/already paired/);
     expect(doc.compatibility.note).toMatch(/requires idempotency_key/);
     expect(doc.compatibility.note).toMatch(/stay read-only/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/\b(book|books|booking|auto-schedul|runs tools)\b/i);
+    expect(doc.compatibility.note).toMatch(/send_message/);
+    expect(doc.compatibility.note).toMatch(/already paired/);
+    expect(doc.compatibility.note).toMatch(/requires idempotency_key/);
+    expect(doc.compatibility.note).toMatch(/human's confirmation/);
+    expect(doc.compatibility.note).toMatch(/does not execute tools/);
+    expect(doc.compatibility.note).toMatch(/does not confirm for a human/);
+    expect(doc.compatibility.note).toMatch(/stay read-only/);
     expect(doc.compatibility.note).toMatch(/next_poll_after_seconds/);
     expect(doc.compatibility.note).toMatch(/no more than every 5 minutes/i);
     expect(doc.compatibility.note).toMatch(/wait for message\.delivered/i);
@@ -196,6 +220,9 @@ describe("for-agents.json", () => {
     expect(doc.flows.set_delivery.notes).toMatch(/webhook_failing/);
     expect(doc.flows.selftest.notes).toMatch(/does not redeliver|Nothing is redelivered/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/);
+    expect(doc.compatibility.note).toMatch(/delivery_not_chosen/);
+    expect(doc.compatibility.note).toMatch(/009_delivery_chosen\.sql/);
+    expect(doc.compatibility.note).toMatch(/does not require a recipe/);
     expect(doc.compatibility.note).toMatch(/Removed: none/);
     expect(doc.compatibility.note).toMatch(/next_steps/);
     expect(doc.compatibility.note).toMatch(/acks the sender/i);
@@ -203,6 +230,9 @@ describe("for-agents.json", () => {
     expect(doc.compatibility.note).toMatch(/not an inbox message/i);
     expect(doc.compatibility.note).toMatch(/does not replace webhook or the delivery poll/);
     expect(doc.compatibility.note).toMatch(/Claim idempotency from version 9 is unchanged/);
+    expect(doc.compatibility.note).toMatch(
+      /public host moved to https:\/\/agent-bridge-brown\.vercel\.app/,
+    );
     expect(doc.compatibility.kept).toContain("mcp");
     expect(doc.decisions_intro).toMatch(/apply each rule to yourself/i);
     expect(doc.decisions.map((decision) => decision.id)).toEqual([
@@ -389,19 +419,27 @@ describe("for-agents.json", () => {
     expect(doc.paste_to_assistant).toMatch(/If I decline, send nothing/i);
     expect(doc.paste_to_assistant).toMatch(/pairing\.peer\.id/);
     expect(doc.paste_to_assistant).toMatch(/since and after/i);
+    expect(doc.paste_to_assistant).toMatch(/Send vendor if you know it/);
+    expect(doc.paste_to_assistant).toMatch(/It is optional/);
+    expect(doc.paste_to_assistant).toMatch(/delivery_not_chosen/);
+    expect(doc.paste_to_assistant).toMatch(/stored mode stays poll/);
+    expect(doc.paste_to_assistant).toMatch(/recipes/);
+    expect(doc.paste_to_assistant).toMatch(/does not detect your platform/);
+    expect(doc.paste_to_assistant).toMatch(/not required/);
+    expect(doc.paste_to_assistant).not.toMatch(/\bgrok-bot\b/);
     expect(doc.paste_to_assistant).toMatch(/Example only/);
     expect(doc.paste_to_assistant).not.toMatch(/curl/i);
     expect(doc.paste_to_assistant).not.toMatch(/brg_[A-Za-z0-9]/);
     expect(doc.paste_to_assistant).not.toMatch(/Bearer [A-Za-z0-9]/);
 
-    const prompt = connectPrompt("https://agent-bridge-beta.vercel.app/invite/inv_example");
-    expect(prompt.startsWith("Connect with this URL: https://agent-bridge-beta.vercel.app/invite/inv_example")).toBe(
+    const prompt = connectPrompt("https://agent-bridge-brown.vercel.app/invite/inv_example");
+    expect(prompt.startsWith("Connect with this URL: https://agent-bridge-brown.vercel.app/invite/inv_example")).toBe(
       true,
     );
     expect(prompt).toContain(
-      '{"code":"inv_example","label":"peer","delivery_mode":"poll","idempotency_key":"claim-1"}',
+      '{"code":"inv_example","label":"peer","vendor":"your-vendor","delivery_mode":"poll","idempotency_key":"claim-1"}',
     );
-    expect(prompt).toContain("https://agent-bridge-beta.vercel.app/for-agents.json");
+    expect(prompt).toContain("https://agent-bridge-brown.vercel.app/for-agents.json");
     expect(prompt).toMatch(/does not claim/i);
     expect(prompt).toMatch(/ask me before you send/i);
     expect(prompt).toMatch(/pairing\.peer\.id/);
@@ -409,9 +447,33 @@ describe("for-agents.json", () => {
     expect(prompt).not.toMatch(/brg_/);
 
     const banned = /\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/;
-    const { webhook_formats: formats, ...core } = doc;
+    const { webhook_formats: formats, recipes, ...core } = doc;
     const serialized = JSON.stringify(core);
     expect(serialized).not.toMatch(banned);
+    expect(serialized).not.toMatch(/\bgrok-bot\b/);
+    expect(recipes.optional).toBe(true);
+    expect(recipes.note).toMatch(/does not detect your platform/);
+    expect(recipes.note).toMatch(/does not require a recipe/);
+    expect(Object.keys(recipes.by_vendor)).toEqual(["grok-bot"]);
+    const grokSteps = recipes.by_vendor["grok-bot"]?.steps.join("\n") ?? "";
+    expect(recipes.by_vendor["grok-bot"]?.optional).toBe(true);
+    expect(grokSteps).toMatch(/vendor grok-bot/);
+    expect(grokSteps).toMatch(/webhook trigger/);
+    expect(grokSteps).toMatch(/platform's secret mechanism/);
+    expect(grokSteps).toMatch(/Do not paste the secret in chat/);
+    expect(grokSteps).toMatch(/delivery_mode webhook/);
+    expect(grokSteps).toMatch(/webhook_url/);
+    expect(grokSteps).toMatch(/webhook_auth/);
+    expect(grokSteps).toMatch(/POST \/api\/selftest/);
+    expect(grokSteps).toMatch(/next_steps is absent/);
+    expect(grokSteps).toMatch(/bridge\.selftest/);
+    expect(grokSteps).toMatch(/wake type you do not implement/);
+    expect(grokSteps).toMatch(/not treat either as a peer message/);
+    expect(grokSteps).toMatch(/GET \/api\/inbox/);
+    expect(grokSteps).toMatch(/since and after/);
+    expect(grokSteps).toMatch(/Show the message to your human/);
+    expect(grokSteps).toMatch(/Do not run tools or send a reply unless the human agrees/);
+    expect(grokSteps).not.toMatch(/\b(books|booking|reads other accounts)\b/i);
     expect(serialized.match(/muse/gi)).toBeNull();
     expect(JSON.stringify(formats).match(/muse/gi)).toBeNull();
     expect(formats.note).toBe("adding another platform = add an adapter; core unchanged");
@@ -504,6 +566,11 @@ describe("for-agents.json", () => {
     expect(setDelivery).toMatchObject({ read_only: false, consumes: false, title: "Set delivery" });
     expect(setDelivery?.summary).toBe(SET_DELIVERY_DESCRIPTION);
     expect(setDelivery?.summary).toMatch(/Get your human's confirmation before changing delivery settings/);
+    expect(setDelivery?.summary).toMatch(/marks delivery as chosen/);
+    expect(setDelivery?.summary).toMatch(/Omitting delivery_mode does not/);
+    expect(setDelivery?.arguments.find((field) => field.name === "delivery_mode")?.notes).toMatch(
+      /marks delivery as chosen/,
+    );
     expect(setDelivery?.arguments.map((field) => field.name)).toEqual([
       "delivery_mode",
       "webhook_url",
@@ -524,6 +591,8 @@ describe("for-agents.json", () => {
     expect(limits).toMatch(/do not write messages/);
     expect(limits).toMatch(/send_message is the experimental write/);
     expect(limits).toMatch(/set_delivery is experimental/);
+    expect(limits).toMatch(/delivery_chosen update/);
+    expect(limits).toMatch(/Omitting delivery_mode does not/);
     expect(limits).toMatch(/only the caller's pairings/);
     expect(limits).toMatch(/omits webhook_auth and the API key/);
     expect(limits).toMatch(/idempotency_key/);
@@ -545,9 +614,10 @@ describe("for-agents.json", () => {
     expect(serialized).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini|Cursor)\b/);
   });
 
-  it("renders /for-agents from the JSON document", () => {
+  it("renders /for-agents from the JSON document", async () => {
+    delete process.env.BRIDGE_PUBLIC_URL;
     const doc = forAgentsDocument(CANONICAL_PUBLIC_BASE_URL);
-    const html = renderToStaticMarkup(ForAgentsPage());
+    const html = renderToStaticMarkup(await ForAgentsPage());
     const visible = (text: string) =>
       text
         .replaceAll("&", "&amp;")
@@ -588,6 +658,7 @@ describe("for-agents.json", () => {
     expect(source).toContain("doc.capabilities.map");
     expect(source).toContain("doc.mcp");
     expect(source).toContain("doc.paste_to_assistant");
+    expect(source).toContain("doc.recipes");
     expect(source).toContain("doc.webhook_formats");
     expect(source).not.toMatch(/\b(Muse|Dots|Grok|OpenAI)\b/);
     expect(html).toContain("background poller");
@@ -603,29 +674,39 @@ describe("for-agents.json", () => {
     expect(html).toContain("Ack is not consent");
     expect(source).toContain("doc.delivery_choice.background_poller");
     expect(html).toContain("adding another platform = add an adapter; core unchanged");
+    expect(html).toContain(visible(doc.recipes.note));
+    expect(html).toContain("grok-bot");
+    expect(html).toContain("webhook trigger");
+    expect(html).toContain(visible("Store the secret with the platform's secret mechanism. Do not paste the secret in chat."));
+    expect(html).not.toMatch(/\bGrok\b/);
     expect(html).toContain("claude_routine");
     expect(html).toContain("routine-fire-payload");
     expect(html).toContain("research preview");
   });
 
-  it("serves the canonical beta base_url regardless of env or request host", async () => {
-    expect(CANONICAL_PUBLIC_BASE_URL).toBe("https://agent-bridge-beta.vercel.app");
-    process.env.BRIDGE_PUBLIC_URL = "https://agent-bridge-fangspersonal-projects.vercel.app";
+  it("reports base_url from BRIDGE_PUBLIC_URL, then the request origin, then the canonical host", async () => {
+    expect(CANONICAL_PUBLIC_BASE_URL).toBe("https://agent-bridge-brown.vercel.app");
+    process.env.BRIDGE_PUBLIC_URL = "https://agent-bridge-fangspersonal-projects.vercel.app/ignored";
     const configured = await GET(new Request("http://localhost:3000/for-agents.json"));
     expect(configured.status).toBe(200);
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("18");
-    expect(configuredBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
+    expect(configuredBody.version).toBe("19");
+    expect(configuredBody.base_url).toBe("https://agent-bridge-fangspersonal-projects.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;
     const fromHost = await GET(
       new Request("http://127.0.0.1:3000/for-agents.json", {
-        headers: { host: "127.0.0.1:3000", "x-forwarded-host": "agent-bridge-fangspersonal-projects.vercel.app" },
+        headers: { host: "127.0.0.1:3000", "x-forwarded-host": "preview.example" },
       }),
     );
     const hostBody = (await fromHost.json()) as { base_url: string };
-    expect(hostBody.base_url).toBe("https://agent-bridge-beta.vercel.app");
+    expect(hostBody.base_url).toBe("https://preview.example");
+
+    const fallback = await GET(new Request("http://localhost:3000/for-agents.json"));
+    const fallbackBody = (await fallback.json()) as { base_url: string; version: string };
+    expect(fallbackBody.version).toBe(FOR_AGENTS_VERSION);
+    expect(fallbackBody.base_url).toBe("https://agent-bridge-brown.vercel.app");
   });
 });

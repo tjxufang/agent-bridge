@@ -157,12 +157,12 @@ describe("POST /api/ui/create-invite", () => {
   });
 
   it("uses BRIDGE_PUBLIC_URL as the invite origin", async () => {
-    process.env.BRIDGE_PUBLIC_URL = "https://agent-bridge-beta.vercel.app";
+    process.env.BRIDGE_PUBLIC_URL = "https://agent-bridge-brown.vercel.app";
     const response = await postUiCreateInvite(uiRequest(), db);
     expect(response.status).toBe(201);
     const body = (await response.json()) as Json;
     const url = String((body.invite as Json).url);
-    expect(url.startsWith("https://agent-bridge-beta.vercel.app/invite/inv_")).toBe(true);
+    expect(url.startsWith("https://agent-bridge-brown.vercel.app/invite/inv_")).toBe(true);
     assertNoSecrets(JSON.stringify(body));
   });
 

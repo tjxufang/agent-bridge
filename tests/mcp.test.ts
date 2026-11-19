@@ -575,7 +575,15 @@ describe("mcp delivery, pairings, and profile", () => {
     expect((mcpPatch.message.result as Json).isError).toBeUndefined();
     const mcpAgent = (JSON.parse(toolText(mcpPatch.message)) as Json).agent as Json;
     expect(mcpPatch.response.status).toBe(200);
-    expect(expired).toEqual([`agent-bridge:agent:${peer.agentId}`]);
+    const claimedInvite = await db.query<{ code_hash: string }>(
+      `SELECT code_hash FROM invites WHERE claimed_by_agent_id = $1`,
+      [peer.agentId],
+    );
+    expect(claimedInvite).toHaveLength(1);
+    expect(expired).toEqual([
+      `agent-bridge:agent:${peer.agentId}`,
+      `agent-bridge:invite:${claimedInvite[0]?.code_hash}`,
+    ]);
 
     function deliveryView(agent: Json) {
       return {
@@ -666,5 +674,109 @@ describe("mcp delivery, pairings, and profile", () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it("marks delivery as chosen when set_delivery sends a mode, matching PATCH /api/me", async () => {
+    async function claimOmitted(code: string, label: string) {
+      const response = await postClaim(
+        request("/api/invites/claim", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            code,
+            label,
+            display_name: label,
+            idempotency_key: `omit-${label}`,
+          }),
+        }),
+        db,
+      );
+      expect(response.status).toBe(201);
+      const body = await bodyOf(response);
+      return {
+        apiKey: String((body.agent as Json).api_key),
+        agentId: String((body.agent as Json).id),
+        nextSteps: body.next_steps,
+      };
+    }
+
+    async function chosenFlag(agentId: string) {
+      const rows = await db.query<{ delivery_mode: string; delivery_chosen: boolean }>(
+        `SELECT delivery_mode, delivery_chosen FROM agents WHERE id = $1`,
+        [agentId],
+      );
+      return rows[0];
+    }
+
+    const owner = await bootstrap();
+    const httpPeer = await claimOmitted(owner.code, "http-peer");
+    const secondInvite = await postInvite(
+      request("/api/invites", {
+        method: "POST",
+        headers: auth(owner.apiKey),
+        body: JSON.stringify({}),
+      }),
+      db,
+    );
+    expect(secondInvite.status).toBe(201);
+    const mcpPeer = await claimOmitted(String(((await bodyOf(secondInvite)).invite as Json).code), "mcp-peer");
+
+    expect(httpPeer.nextSteps).toEqual([
+      { code: "delivery_not_chosen", detail: expect.stringMatching(/PATCH \/api\/me/) },
+    ]);
+    expect(mcpPeer.nextSteps).toEqual(httpPeer.nextSteps);
+
+    const urlOnly = { webhook_url: "https://receiver.example/hook" };
+    const httpUrl = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(httpPeer.apiKey),
+        body: JSON.stringify(urlOnly),
+      }),
+      db,
+    );
+    expect(httpUrl.status).toBe(200);
+    const mcpUrl = await mcpPost(mcpPeer.apiKey, "tools/call", {
+      name: "set_delivery",
+      arguments: urlOnly,
+    });
+    expect((mcpUrl.message.result as Json).isError).toBeUndefined();
+    expect(await chosenFlag(httpPeer.agentId)).toEqual({ delivery_mode: "poll", delivery_chosen: false });
+    expect(await chosenFlag(mcpPeer.agentId)).toEqual({ delivery_mode: "poll", delivery_chosen: false });
+
+    const httpStill = await bodyOf(await getMe(request("/api/me", { headers: auth(httpPeer.apiKey) }), db));
+    const mcpStill = JSON.parse(
+      toolText((await mcpPost(mcpPeer.apiKey, "tools/call", { name: "get_me", arguments: {} })).message),
+    ) as Json;
+    expect(httpStill.next_steps).toEqual(httpPeer.nextSteps);
+    expect(mcpStill.next_steps).toEqual(httpPeer.nextSteps);
+
+    const httpChoice = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(httpPeer.apiKey),
+        body: JSON.stringify({ delivery_mode: "poll" }),
+      }),
+      db,
+    );
+    expect(httpChoice.status).toBe(200);
+    const mcpChoice = await mcpPost(mcpPeer.apiKey, "tools/call", {
+      name: "set_delivery",
+      arguments: { delivery_mode: "poll" },
+    });
+    expect((mcpChoice.message.result as Json).isError).toBeUndefined();
+    expect(await chosenFlag(httpPeer.agentId)).toEqual({ delivery_mode: "poll", delivery_chosen: true });
+    expect(await chosenFlag(mcpPeer.agentId)).toEqual({ delivery_mode: "poll", delivery_chosen: true });
+
+    const httpReady = await bodyOf(await getMe(request("/api/me", { headers: auth(httpPeer.apiKey) }), db));
+    const mcpReady = JSON.parse(
+      toolText((await mcpPost(mcpPeer.apiKey, "tools/call", { name: "get_me", arguments: {} })).message),
+    ) as Json;
+    expect(httpReady.next_steps).toEqual([{ code: "poll_not_run", detail: expect.stringMatching(/GET \/api\/inbox/) }]);
+    expect(mcpReady.next_steps).toEqual(httpReady.next_steps);
+    expect(JSON.stringify(mcpReady)).not.toContain("delivery_not_chosen");
+    expect(mcpReady.agent).not.toHaveProperty("webhook_auth");
+    expect(mcpReady.agent).not.toHaveProperty("api_key");
+    expect(JSON.stringify(mcpChoice.message)).not.toContain(mcpPeer.apiKey);
   });
 });

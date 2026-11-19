@@ -55,7 +55,7 @@ const SET_DELIVERY = {
 
 /** Tool text. /for-agents mcp.tools set_delivery.summary must stay equal to this. */
 export const SET_DELIVERY_DESCRIPTION =
-  "Experimental. Change this agent's delivery settings. This uses PATCH /api/me: the same validation, auth, and cache invalidation. At least one of delivery_mode, webhook_url, webhook_auth, and webhook_format is required. The result never includes webhook_auth or the API key. Get your human's confirmation before changing delivery settings. Bridge does not execute tools and does not confirm for a human.";
+  "Experimental. Change this agent's delivery settings. This uses PATCH /api/me: the same validation, auth, cache invalidation, and delivery_chosen update. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. At least one of delivery_mode, webhook_url, webhook_auth, and webhook_format is required. The result never includes webhook_auth or the API key. Get your human's confirmation before changing delivery settings. Bridge does not execute tools and does not confirm for a human.";
 
 /** Tool text. /for-agents mcp.tools list_pairings.summary must stay equal to this. */
 export const LIST_PAIRINGS_DESCRIPTION =
@@ -254,7 +254,9 @@ function registerTools(server: McpServer, db: Db, agent: Agent, authorization: s
         delivery_mode: z
           .enum(["poll", "webhook"])
           .optional()
-          .describe("poll or webhook. Same check as PATCH /api/me."),
+          .describe(
+            "poll or webhook. Same check as PATCH /api/me. Sending this field marks delivery as chosen and clears delivery_not_chosen. Omitting it does not.",
+          ),
         webhook_url: z
           .string()
           .nullable()
@@ -350,7 +352,7 @@ export async function handleMcp(request: Request, db: Db): Promise<Response> {
     {
       serverInfo: MCP_SERVER_INFO,
       instructions:
-        "get_message and read_inbox are read-only and do not change delivery status. selftest performs a test call to this agent's own webhook only when delivery_mode is webhook, reports the last inbox poll time when delivery_mode is poll, and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. Messages include text, and kind, data, and in_reply_to when set. set_delivery is experimental. It uses PATCH /api/me. Get your human's confirmation before changing delivery settings. The result never includes webhook_auth or the API key. list_pairings uses GET /api/pairings and returns only this agent's pairings. get_me uses GET /api/me and omits secrets.",
+        "get_message and read_inbox are read-only and do not change delivery status. selftest performs a test call to this agent's own webhook only when delivery_mode is webhook, reports the last inbox poll time when delivery_mode is poll, and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. Messages include text, and kind, data, and in_reply_to when set. set_delivery is experimental. It uses PATCH /api/me. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting it does not. Get your human's confirmation before changing delivery settings. The result never includes webhook_auth or the API key. list_pairings uses GET /api/pairings and returns only this agent's pairings. get_me uses GET /api/me and omits secrets.",
       maxSubscriptions: 0,
       verboseLogs: false,
     },
