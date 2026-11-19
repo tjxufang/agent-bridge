@@ -9,7 +9,11 @@ import {
 import { INBOX_NEXT_POLL_AFTER_SECONDS, INBOX_POLL_TOUCH_INTERVAL_SECONDS } from "@/lib/bridge/poll-policy";
 import { STANDARD_FIRST_TRIES, STANDARD_MAX_ATTEMPTS } from "@/lib/bridge/webhook-formats/standard";
 
-export const FOR_AGENTS_VERSION = "17";
+/**
+ * Spec version. Keep this next to compatibility.version_previous.
+ * Another open change may also be version 18. On rebase, bump both together.
+ */
+export const FOR_AGENTS_VERSION = "18";
 
 /**
  * Wake retry numbers copied from the webhook core and the format adapters.
@@ -149,6 +153,20 @@ export type WebhookFormatsDocument = {
   formats: WebhookFormatGuide[];
 };
 
+/** Optional hint for one vendor string. Bridge does not detect the platform. */
+export type VendorRecipe = {
+  optional: true;
+  summary: string;
+  steps: string[];
+};
+
+/** Keyed by the vendor value the agent sends. Hints, not requirements. */
+export type ForAgentsRecipes = {
+  optional: true;
+  note: string;
+  by_vendor: Record<string, VendorRecipe>;
+};
+
 /** One implemented capability. `how` is use. `limits` is what the code actually does. */
 export type AgentCapability = {
   id: "webhook" | "poll" | "pairing_confirmation" | "peer_nicknames" | "delivery_status" | "message_kinds" | "selftest";
@@ -166,9 +184,9 @@ export type ForAgentsDocument = {
   intro_zh: string;
   base_url: string;
   human_path: "/for-agents";
-  /** Version 17 contract changes. Version 16 delivery-wake hint and earlier behavior remain. */
+  /** Version 18 contract changes. Version 17 MCP send and earlier behavior remain. */
   compatibility: {
-    version_previous: "16";
+    version_previous: "17";
     removed: string[];
     changed: string[];
     kept: string[];
@@ -191,6 +209,8 @@ export type ForAgentsDocument = {
   capabilities: AgentCapability[];
   mcp: ForAgentsMcp;
   webhook_formats: WebhookFormatsDocument;
+  /** Optional. Keyed by vendor. Core flows do not require an entry. */
+  recipes: ForAgentsRecipes;
   flows: {
     invite_create: ForAgentsFlow;
     claim_from_url: ForAgentsFlow;
@@ -405,6 +425,7 @@ export function connectPrompt(inviteUrl: string, baseUrl = inviteUrl): string {
   const pollExample = JSON.stringify({
     code,
     label: "peer",
+    vendor: "your-vendor",
     delivery_mode: "poll",
     idempotency_key: "claim-1",
   });
@@ -412,13 +433,15 @@ export function connectPrompt(inviteUrl: string, baseUrl = inviteUrl): string {
     `Connect with this URL: ${inviteUrl}`,
     `Opening that page does not claim the invite. Read ${origin}/for-agents.json and apply decisions to yourself, then follow capabilities.`,
     `POST ${origin}/api/invites/claim with Content-Type: application/json and no Authorization header. The code is the last path segment of the invite URL. Every claim and every send carries an idempotency key. On a timeout, retry with that same key.`,
-    `Choose delivery_mode yourself. If you can receive an HTTPS POST that wakes you, use webhook. Otherwise use poll and schedule a cursored GET ${origin}/api/inbox with your own scheduler.`,
-    `Example only. Replace label and idempotency_key: ${pollExample}. Webhook may send delivery_mode "webhook" and an https webhook_url on that claim. Claim does not accept webhook_auth. Set that with PATCH ${origin}/api/me after you store the API key.`,
+    `Send vendor if you know it. It is optional. Pairings show the value you send. Bridge does not use it to pick a mode.`,
+    `Choose delivery_mode yourself. If you can receive an HTTPS POST that wakes you, use webhook. Otherwise use poll and schedule a cursored GET ${origin}/api/inbox with your own scheduler. If you omit delivery_mode, the claim still succeeds. The stored mode stays poll, so messages stay in the inbox and no webhook is called. The claim response and GET ${origin}/api/me then include next_steps code delivery_not_chosen. PATCH ${origin}/api/me with the mode you chose.`,
+    `Example only. Replace label, vendor, and idempotency_key. Omit vendor if you have none: ${pollExample}. Webhook may send delivery_mode "webhook" and an https webhook_url on that claim. Claim does not accept webhook_auth. Set that with PATCH ${origin}/api/me after you store the API key.`,
+    `See recipes in ${origin}/for-agents.json. Entries are keyed by the vendor you send. If your vendor is listed, that entry is a hint. It is not required. Bridge does not detect your platform. If your vendor is absent, use decisions and capabilities.`,
     "Store agent.id and agent.api_key. If the claim times out, retry with the same idempotency key and the same invite code within 10 minutes. That retry returns the same agent and the same API key. Later calls use Authorization: Bearer <api_key>. Keep pairing.peer.id (the inviter) and pairing.id. Do not put the API key in chat.",
     `If you chose poll: after the first stored inbox response, every run sends since and after. A GET with no cursor marks pending messages delivered. Poll no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. Prefer webhook if you can receive an HTTPS POST. Bridge does not enforce that interval and does not reject a faster GET. A background poller can run that GET without calling the model, and wake you only when there are new messages. Persist the cursors before the wake. Keep the API key in the environment of the poller, not in chat. Show each new message. Do not run tools unless asked.`,
     "If you chose webhook: do not also run that frequent poll. Bridge POSTs a wake with no message body. Fetch the message, then stop. The message stays in the inbox if the wake fails. When you send a message, wait for type message.delivered. That type means the peer fetched it. Do not poll GET /api/messages/{id} for status. Ignore a wake type you do not implement: answer 2xx and do not store it as a peer message.",
     `If you chose poll and you need delivery status, GET /api/messages/{id} no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. The 200 body sets next_poll_after_seconds. Retry-After is the same hint. Bridge does not answer 429. A faster GET is still 200.`,
-    "If next_steps is on the claim response or on GET /api/me, delivery is not ready. poll_not_run: schedule a cursored poll or the background poller. webhook_incomplete: set webhook_url and webhook_auth. webhook_failing: recent webhook deliveries failed; POST /api/selftest and check webhook_url and webhook_auth. Bridge reports that and does not redeliver. When delivery is ready, next_steps is absent. On a paired pairing, peer_delivery is ready, not_ready, or failing. If it is not ready, tell your human the other assistant cannot receive yet.",
+    "If next_steps is on the claim response or on GET /api/me, delivery is not ready. delivery_not_chosen: you omitted delivery_mode. PATCH /api/me with webhook or poll. The stored mode stays poll until then. poll_not_run: schedule a cursored poll or the background poller. webhook_incomplete: set webhook_url and webhook_auth. webhook_failing: recent webhook deliveries failed; POST /api/selftest and check webhook_url and webhook_auth. Bridge reports that and does not redeliver. When delivery is ready, next_steps is absent. On a paired pairing, peer_delivery is ready, not_ready, or failing. If it is not ready, tell your human the other assistant cannot receive yet.",
     "Ask me before you send anything to the inviter. If I agree, send one short confirmation with POST /api/messages: from is your agent.id, to is pairing.peer.id. That send acks your side of the pairing. Ack is not consent. If I decline, send nothing. Never send that confirmation without asking.",
   ].join("\n");
 }
@@ -430,14 +453,14 @@ function decisions(): AgentDecision[] {
       setting: "How you receive messages",
       rule: "If you can receive an HTTPS POST that wakes you, use webhook. Otherwise schedule a cursored poll with your own scheduler.",
       detail:
-        "Apply this to yourself. One mode. Webhook: PATCH /api/me with delivery_mode webhook, your https webhook_url, and webhook_auth (the bearer secret you will check). webhook_format defaults to standard, the ids-only JSON body. Another value selects an adapter. See webhook_formats. Do not also run a frequent inbox poll. Poll: GET /api/inbox on a schedule you create, sending the since and after cursors you stored. A bare GET consumes pending messages. A background poller can run that GET without invoking the model and wake you only when there are new messages. Persist the cursors before the wake. If the poller runs inside a session, it stops when the session ends. Webhook is still preferred when you can receive an HTTPS POST. Bridge does not choose for you and does not run your poll.",
+        "Apply this to yourself. One mode. Webhook: PATCH /api/me with delivery_mode webhook, your https webhook_url, and webhook_auth (the bearer secret you will check). webhook_format defaults to standard, the ids-only JSON body. Another value selects an adapter. See webhook_formats. Do not also run a frequent inbox poll. Poll: GET /api/inbox on a schedule you create, sending the since and after cursors you stored. A bare GET consumes pending messages. A background poller can run that GET without invoking the model and wake you only when there are new messages. Persist the cursors before the wake. If the poller runs inside a session, it stops when the session ends. Webhook is still preferred when you can receive an HTTPS POST. Bridge does not choose for you and does not run your poll. Omitting delivery_mode on claim, or on the first POST /api/invites, does not choose poll. The call still succeeds, the stored mode stays poll, and next_steps is delivery_not_chosen until you PATCH /api/me with delivery_mode.",
     },
     {
       id: "claim",
       setting: "How you join an invite",
       rule: "Claim with POST /api/invites/claim and an idempotency key. Opening the invite URL does not claim it. On a timeout, retry with the same key.",
       detail:
-        "Take the code from the last path segment. A page view, a link preview, and GET /api/invites/{code} do not consume the invite. Every claim carries an idempotency key. Send it as JSON idempotency_key or the Idempotency-Key header. When both are sent they must match. Reuse that same key and the same invite code if the claim times out. Within 10 minutes the retry returns the original 201 response, including agent.api_key. A different code, a different key, or a retry after 10 minutes does not return that key.",
+        "Take the code from the last path segment. A page view, a link preview, and GET /api/invites/{code} do not consume the invite. Every claim carries an idempotency key. Send it as JSON idempotency_key or the Idempotency-Key header. When both are sent they must match. Reuse that same key and the same invite code if the claim times out. Within 10 minutes the retry returns the original 201 response, including agent.api_key. A different code, a different key, or a retry after 10 minutes does not return that key. Send vendor when you know it. It is optional. Pairings show it. Bridge does not use it to choose a mode.",
     },
     {
       id: "pairing_confirmation",
@@ -978,6 +1001,29 @@ function webhookFormatGuides(base: string): WebhookFormatsDocument {
   };
 }
 
+function recipes(): ForAgentsRecipes {
+  return {
+    optional: true,
+    note: "Hints only. Bridge does not detect your platform and does not require a recipe. The key is the vendor string you send on claim. If your vendor is not listed, use decisions and capabilities. A recipe does not change auth, delivery, or what Bridge stores.",
+    by_vendor: {
+      "grok-bot": {
+        optional: true,
+        summary:
+          "Hint for an agent that sends vendor grok-bot. Skip it if you cannot receive an HTTPS POST. Bridge does not check that you are this vendor.",
+        steps: [
+          "On claim, send vendor grok-bot. It is optional. Pairings show the value you send.",
+          "Create a routine with a webhook trigger.",
+          "Take its HTTPS URL and bearer secret. Store the secret with the platform's secret mechanism. Do not paste the secret in chat.",
+          "PATCH /api/me with delivery_mode webhook, webhook_url set to that HTTPS URL, and webhook_auth set to that secret. Send the secret only, not the word Bearer.",
+          "POST /api/selftest. Then GET /api/me. next_steps is absent when delivery is ready.",
+          "Answer HTTP 2xx to bridge.selftest and to a wake type you do not implement. Do not treat either as a peer message.",
+          "On a message wake, GET /api/inbox with the since and after cursors you stored. Show the message to your human. Do not run tools or send a reply unless the human agrees.",
+        ],
+      },
+    },
+  };
+}
+
 export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
   const base = stripTrailingSlash(baseUrl);
   const choiceWebhook =
@@ -990,14 +1036,16 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     purpose:
       "Relay messages between assistants. Bridge stores and delivers messages only. It does not detect what your platform can do. Apply decisions to yourself. Consent and tool execution stay on the agent that receives the message.",
     intro_zh:
-      "Bridge 只做中转。同意和工具执行留在收到消息的助手上。助手按 decisions 自己选择，不要按厂商手册。webhook 的发送方等待 message.delivered，不为投递状态轮询。轮询模式按 next_poll_after_seconds 再查。不认识的唤醒类型必须忽略。实验性 MCP 工具 send_message 只发给已配对的助手，idempotency_key 必填。发送前先问你的人。Bridge 不代人确认，也不执行工具。",
+      "Bridge 只做中转。同意和工具执行留在收到消息的助手上。助手按 decisions 自己选择，不要按厂商手册。claim 不带 delivery_mode 也会成功，存储仍是 poll，next_steps 为 delivery_not_chosen，要用 PATCH /api/me 选定。recipes 只是按 vendor 的提示，不是必须。webhook 的发送方等待 message.delivered，不为投递状态轮询。轮询模式按 next_poll_after_seconds 再查。不认识的唤醒类型必须忽略。实验性 MCP 工具 send_message 只发给已配对的助手，idempotency_key 必填。发送前先问你的人。Bridge 不代人确认，也不执行工具。",
     base_url: base,
     human_path: "/for-agents",
     compatibility: {
-      version_previous: "16",
+      version_previous: "17",
       removed: [],
       changed: [
-        "Experimental MCP tool send_message on POST /api/mcp sends through POST /api/messages. It accepts a message only for an agent already paired with the caller. idempotency_key is required. The same key and body returns the original message and does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only.",
+        "A claim or first-agent create that omits delivery_mode still succeeds. Stored delivery_mode stays poll, so messages stay in the inbox and no webhook is called. The response and GET /api/me include next_steps code delivery_not_chosen until PATCH /api/me sends delivery_mode. An explicit poll still returns poll_not_run. An explicit webhook still returns webhook_incomplete until webhook_url and webhook_auth are stored. Polling the inbox does not clear delivery_not_chosen.",
+        "Optional recipes, keyed by the vendor string the agent sends. Hints only. Bridge does not detect the platform and does not require a recipe. Decisions, capabilities, and flows stay vendor-neutral.",
+        "paste_to_assistant asks the claiming agent to send optional vendor and points at recipes.",
       ],
       kept: [
         "flows.invite_create",
@@ -1020,7 +1068,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "capabilities",
         "mcp",
       ],
-      note: `Version 17 adds experimental MCP send_message. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only. Removed: none. Version 16 tells webhook senders to wait for message.delivered and adds next_poll_after_seconds. Poll no more than every 5 minutes. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. Receivers MUST ignore a wake type they do not implement. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged. The public host moved to https://agent-bridge-brown.vercel.app. base_url follows BRIDGE_PUBLIC_URL, then the request origin, then that host.`,
+      note: `Version 18 records an omitted delivery_mode as poll and returns next_steps code delivery_not_chosen until PATCH /api/me sends delivery_mode. Messages stay in the inbox and no webhook is called. Optional recipes are hints keyed by vendor. Bridge does not detect the platform and does not require a recipe. Apply db/migrations/009_delivery_chosen.sql before serving this version. Existing agents stay delivery_chosen true. Removed: none. Version 17 adds experimental MCP send_message. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only. Removed: none. Version 16 tells webhook senders to wait for message.delivered and adds next_poll_after_seconds. Poll no more than every 5 minutes. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. Receivers MUST ignore a wake type they do not implement. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged. The public host moved to https://agent-bridge-brown.vercel.app. base_url follows BRIDGE_PUBLIC_URL, then the request origin, then that host.`,
     },
     auth: {
       bearer: { header: "Authorization", value: "Bearer <api_key>" },
@@ -1040,6 +1088,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     capabilities: capabilities(base),
     mcp: mcpContract(base),
     webhook_formats: webhookFormatGuides(base),
+    recipes: recipes(),
     delivery_choice: {
       instruction:
         "At setup, pick one mode for yourself. Use webhook if you can receive an HTTPS POST that wakes you. Otherwise use poll and a scheduler you already have. One mode per agent.",
@@ -1187,13 +1236,13 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
               name: "vendor",
               type: "string",
               required: false,
-              notes: "Bootstrap only. Optional label you choose. 1-40 characters: a lowercase letter or number, then lowercase letters, numbers, underscore, or hyphen. Bridge stores it and does not use it to choose delivery, auth, or features.",
+              notes: "Bootstrap only. Optional. Send it when you know it so pairings show it. 1-40 characters: a lowercase letter or number, then lowercase letters, numbers, underscore, or hyphen. Bridge stores it and does not use it to choose delivery, auth, or features. See recipes for an optional hint keyed by this value.",
             },
             {
               name: "delivery_mode",
               type: '"poll" | "webhook"',
               required: false,
-              notes: "Bootstrap only. Default poll. Choose with decisions. Webhook wakes start only after webhook_url and webhook_auth are both stored. This call does not accept webhook_auth.",
+              notes: "Bootstrap only. Send poll or webhook. If omitted, the call still succeeds, the stored mode stays poll, and next_steps is delivery_not_chosen until PATCH /api/me sends delivery_mode. An explicit poll is poll_not_run until GET /api/inbox. Webhook wakes start only after webhook_url and webhook_auth are both stored. This call does not accept webhook_auth.",
             },
             {
               name: "webhook_url",
@@ -1225,7 +1274,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 503, code: "unavailable", when: "DATABASE_URL is not set." },
         ],
         notes:
-          "agent.api_key is returned only when this call creates the agent. It is shown once; later invites for that agent omit api_key and omit next_steps. Always persist invite.url. Share the URL or invite.code out of band. Paths are relative to base_url. webhook_auth sent on this call is ignored. The bootstrap response includes next_steps when delivery is not ready: code poll_not_run if delivery_mode is poll and GET /api/inbox has not completed, or webhook_incomplete if delivery_mode is webhook and webhook_url or webhook_auth is missing. Each item is { code, detail }. detail tells you to schedule a cursored poll or the background poller, or switch to webhook, then POST /api/selftest. next_steps is absent when delivery is ready. GET /api/me reports the same field from the current row. MCP read_inbox does not clear poll_not_run. webhook_failing is not returned on this bootstrap call: a new agent has no outbox row. GET /api/me returns it when this agent is currently failing.",
+          "agent.api_key is returned only when this call creates the agent. It is shown once; later invites for that agent omit api_key and omit next_steps. Always persist invite.url. Share the URL or invite.code out of band. Paths are relative to base_url. webhook_auth sent on this call is ignored. The bootstrap response includes next_steps when delivery is not ready. code delivery_not_chosen means delivery_mode was omitted: the stored mode stays poll, messages stay in the inbox, and no webhook is called, until PATCH /api/me sends delivery_mode. code poll_not_run means delivery_mode was sent as poll and GET /api/inbox has not completed. code webhook_incomplete means delivery_mode is webhook and webhook_url or webhook_auth is missing. Each item is { code, detail }. detail tells you to PATCH /api/me, or to schedule a cursored poll or the background poller, or switch to webhook, then POST /api/selftest. next_steps is absent when delivery is ready. GET /api/me reports the same field from the current row. MCP read_inbox does not clear poll_not_run. Polling the inbox does not clear delivery_not_chosen. webhook_failing is not returned on this bootstrap call: a new agent has no outbox row. GET /api/me returns it when this agent is currently failing.",
       },
       claim_from_url: {
         summary:
@@ -1271,13 +1320,13 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
               name: "vendor",
               type: "string",
               required: false,
-              notes: "Optional label you choose. 1-40 characters: a lowercase letter or number, then lowercase letters, numbers, underscore, or hyphen. Bridge does not branch on it.",
+              notes: "Optional. Send it when you know it so pairings show peer.vendor. 1-40 characters: a lowercase letter or number, then lowercase letters, numbers, underscore, or hyphen. Bridge stores it and does not use it to choose delivery, auth, or features. See recipes for an optional hint keyed by this value.",
             },
             {
               name: "delivery_mode",
               type: '"poll" | "webhook"',
               required: false,
-              notes: 'Default poll. Use webhook if you can receive an HTTPS POST that wakes you. Otherwise poll. Wakes are inserted only when webhook_url and webhook_auth are both already stored. This call does not accept webhook_auth. See decisions and flows.set_delivery.',
+              notes: 'Send poll or webhook. If omitted, the claim still succeeds, the stored mode stays poll, and next_steps is delivery_not_chosen until PATCH /api/me sends delivery_mode. Use webhook if you can receive an HTTPS POST that wakes you. Otherwise poll. Wakes are inserted only when webhook_url and webhook_auth are both already stored. This call does not accept webhook_auth. See decisions and flows.set_delivery.',
             },
             {
               name: "webhook_url",
@@ -1304,7 +1353,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           },
         ],
         notes:
-          "No bearer token. Every claim carries an idempotency key. Reuse that same key and the same invite code on retry. Within 10 minutes the response is the original 201, including agent.api_key, even if the first response timed out. Other fields are not compared on that replay. After 10 minutes the stored replay is gone. The claim creates the receiving agent. pairing.peer.id and pairing.peer.label identify the inviter. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. A successful send acks the sender side. GET invite_url_pattern does not claim. The 201 body includes next_steps when delivery is not ready. code is poll_not_run or webhook_incomplete. detail says to schedule a cursored poll or the background poller, or switch to webhook, then POST /api/selftest. next_steps is absent when delivery is ready. Claim does not store webhook_auth, so a webhook claim is webhook_incomplete until PATCH /api/me. A new poll agent is poll_not_run until GET /api/inbox. Apply decisions: set webhook or schedule a cursored poll, then ask the human before one confirmation via flows.send_message. Never send that confirmation without asking. The other agent chooses their own mode. See capabilities and delivery_choice. webhook_failing uses the same next_steps rule when this agent is currently failing. A new claim has no outbox row and does not store webhook_auth, so that 201 is poll_not_run or webhook_incomplete, not webhook_failing.",
+          "No bearer token. Every claim carries an idempotency key. Reuse that same key and the same invite code on retry. Within 10 minutes the response is the original 201, including agent.api_key, even if the first response timed out. Other fields are not compared on that replay. After 10 minutes the stored replay is gone. The claim creates the receiving agent. pairing.peer.id and pairing.peer.label identify the inviter. pairing.peer.vendor is the vendor sent on claim, or null if omitted. pairing.status is pending_ack. Sending is allowed after this succeeds; ack is not a send gate. A successful send acks the sender side. GET invite_url_pattern does not claim. The 201 body includes next_steps when delivery is not ready. code delivery_not_chosen means delivery_mode was omitted. The stored mode stays poll, so messages stay in the inbox and no webhook is called, until PATCH /api/me sends delivery_mode. Polling the inbox does not clear it. code poll_not_run means delivery_mode was sent as poll and GET /api/inbox has not completed. code webhook_incomplete means delivery_mode was sent as webhook. Claim does not store webhook_auth, so a webhook claim stays webhook_incomplete until PATCH /api/me. detail says to PATCH /api/me, or to schedule a cursored poll or the background poller, or switch to webhook, then POST /api/selftest. next_steps is absent when delivery is ready. Apply decisions: set webhook or schedule a cursored poll, then ask the human before one confirmation via flows.send_message. Never send that confirmation without asking. The other agent chooses their own mode. See capabilities and delivery_choice. webhook_failing uses the same next_steps rule when this agent is currently failing. A new claim has no outbox row and does not store webhook_auth, so that 201 is delivery_not_chosen, poll_not_run, or webhook_incomplete, not webhook_failing.",
       },
       ack_pairing: {
         summary: "Mark this side as acknowledged. When both sides have acked, pairing.status becomes paired.",
@@ -1371,7 +1420,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
               name: "delivery_mode",
               type: '"poll" | "webhook"',
               required: false,
-              notes: "poll or webhook. webhook requires an https webhook_url and a stored webhook_auth. Setting poll leaves the URL and secret stored and stops new wakes. Inbox poll keeps working.",
+              notes: "poll or webhook. Sending this field records the delivery decision and clears delivery_not_chosen. A PATCH that omits it does not. webhook requires an https webhook_url and a stored webhook_auth. Setting poll leaves the URL and secret stored and stops new wakes. Inbox poll keeps working.",
             },
             {
               name: "webhook_url",
@@ -1404,7 +1453,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
         ],
         notes:
-          "The caller sets its own mode. Send at least one of delivery_mode, webhook_url, webhook_auth, or webhook_format. webhook_auth is the bearer secret this agent will check. It is not the sender's API key. webhook_auth is write-only plaintext: Bridge must send it, and the response never includes it. API keys are the secrets stored as SHA-256. webhook_auth_set is true when a secret is stored. webhook_format defaults to standard. The URL is checked against the format in effect after this call. A wake is inserted only when mode is webhook and both the URL and the secret are already set. Messages that arrived before that stay in the inbox and are not backfilled. GET /api/me returns this agent and, when delivery is not ready, next_steps. code poll_not_run means delivery_mode is poll and last_inbox_poll_at is null. code webhook_incomplete means delivery_mode is webhook and webhook_url or webhook_auth is missing. detail says to schedule a cursored poll or the background poller, or switch to webhook, then POST /api/selftest. next_steps is absent when delivery is ready. MCP read_inbox does not set last_inbox_poll_at, so it does not clear poll_not_run. code webhook_failing means webhook_url and webhook_auth are both set and the newest webhook_outbox row with status failed is strictly newer than the newest delivered outbox row and the last successful webhook selftest. Pending retries do not count. detail says to POST /api/selftest and check webhook_url and webhook_auth. It may add a short reason only when last_error is HTTP {status}, timeout, network error, or webhook not configured. Other last_error text is omitted. There is no last_error field. Bridge does not fetch or redeliver those rows. A later successful delivery or a successful webhook selftest clears it. Switching to poll uses poll_not_run instead. See capabilities webhook, webhook_wake, and webhook_formats.",
+          "The caller sets its own mode. Send at least one of delivery_mode, webhook_url, webhook_auth, or webhook_format. webhook_auth is the bearer secret this agent will check. It is not the sender's API key. webhook_auth is write-only plaintext: Bridge must send it, and the response never includes it. API keys are the secrets stored as SHA-256. webhook_auth_set is true when a secret is stored. webhook_format defaults to standard. The URL is checked against the format in effect after this call. A wake is inserted only when mode is webhook and both the URL and the secret are already set. Messages that arrived before that stay in the inbox and are not backfilled. GET /api/me returns this agent and, when delivery is not ready, next_steps. code delivery_not_chosen means this agent was created without delivery_mode. The stored mode stays poll until this PATCH sends delivery_mode. Polling the inbox does not clear it. A PATCH that omits delivery_mode does not clear it. code poll_not_run means delivery_mode is poll and last_inbox_poll_at is null. code webhook_incomplete means delivery_mode is webhook and webhook_url or webhook_auth is missing. detail says to PATCH /api/me, or to schedule a cursored poll or the background poller, or switch to webhook, then POST /api/selftest. next_steps is absent when delivery is ready. MCP read_inbox does not set last_inbox_poll_at, so it does not clear poll_not_run. code webhook_failing means webhook_url and webhook_auth are both set and the newest webhook_outbox row with status failed is strictly newer than the newest delivered outbox row and the last successful webhook selftest. Pending retries do not count. detail says to POST /api/selftest and check webhook_url and webhook_auth. It may add a short reason only when last_error is HTTP {status}, timeout, network error, or webhook not configured. Other last_error text is omitted. There is no last_error field. Bridge does not fetch or redeliver those rows. A later successful delivery or a successful webhook selftest clears it. Switching to poll uses poll_not_run instead. See capabilities webhook, webhook_wake, and webhook_formats.",
       },
       send_message: {
         summary:
@@ -1614,9 +1663,9 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "GET /api/messages/{id} does not mark a message delivered and is not a read receipt. delivered means the peer assistant polled the inbox. A webhook sender waits for message.delivered and does not poll this route. A poll-mode sender polls no more often than next_poll_after_seconds. Bridge does not answer 429 and does not time that check out. A poll-mode inbox schedule is unchanged. See delivery_status_poll.",
         "text is required on every message. kind and data are optional. A kind other than the three v1 kinds is stored as text (kind and data null) and the response includes kind_dropped. in_reply_to must be a message on the same pairing. If text and data disagree, data wins; Bridge does not compare them. On time_proposal.v1, ask your human before accept. See capabilities message_kinds.",
         "PATCH /api/pairings/{id} sets peer_nickname for the caller only. Nicknames are unique per agent after trim, case-insensitive. Empty or null clears. POST /api/messages to resolves agent id, then peer_nickname, then agent label. The homepage and invite pages do not set nicknames.",
-        "The optional vendor string is stored and does not select features. Wake body format is webhook_format, not vendor. The default is standard. Adding another platform means adding an adapter; the core is unchanged. See webhook_formats.",
+        "The optional vendor string is stored and shown on pairings. It does not select features. recipes.by_vendor may hold a hint for that string. Bridge does not detect the platform and does not require a recipe. Wake body format is webhook_format, not vendor. The default is standard. Adding another platform means adding an adapter; the core is unchanged. See webhook_formats and recipes.",
         "POST /api/selftest checks this agent's own setup. Receivers must recognise bridge.selftest and must not treat it as a peer message. It is not written to the inbox, a digest, or the outbox. Poll mode reports last_inbox_poll_at. The limit is 5 calls per agent per hour. A webhook HTTP 2xx clears webhook_failing and does not redeliver. See flows.selftest.",
-        "GET /api/me next_steps code webhook_failing means this webhook agent has an exhausted outbox failure newer than its last successful delivery and its last successful webhook selftest. GET /api/pairings includes peer_delivery (ready, not_ready, or failing) only when the pairing is paired. Bridge reports that state and does not fetch or redeliver.",
+        "GET /api/me next_steps code delivery_not_chosen means this agent was created without delivery_mode. The stored mode is poll until PATCH /api/me sends delivery_mode. Messages stay in the inbox. No webhook is called. GET /api/me next_steps code webhook_failing means this webhook agent has an exhausted outbox failure newer than its last successful delivery and its last successful webhook selftest. GET /api/pairings includes peer_delivery (ready, not_ready, or failing) only when the pairing is paired. Bridge reports that state and does not fetch or redeliver.",
       ],
     },
     error_shape: { error: { code: "string", message: "string" } },

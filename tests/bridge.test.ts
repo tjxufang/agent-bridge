@@ -7,6 +7,7 @@ import {
   getMe,
   getOneMessage,
   getOnePairing,
+  getPairings,
   patchMe,
   postAck,
   postClaim,
@@ -766,6 +767,157 @@ describe("delivery next_steps", () => {
     expect(webhookClaim.response.status).toBe(201);
     expect(webhookClaim.body.next_steps).toEqual([
       { code: "webhook_incomplete", detail: expect.stringMatching(/webhook_url and webhook_auth/) },
+    ]);
+
+    const chosen = await db.query<{ delivery_chosen: boolean }>(
+      `SELECT delivery_chosen FROM agents WHERE id = $1`,
+      [fang.agentId],
+    );
+    expect(chosen[0]?.delivery_chosen).toBe(true);
+  });
+
+  it("keeps an omitted delivery_mode on poll and asks the agent to choose", async () => {
+    const fang = await bootstrap();
+    const claimed = await claim(fang.code, "peer", { delivery_mode: undefined, vendor: "grok-bot" });
+    expect(claimed.response.status).toBe(201);
+    expect((claimed.body.agent as Json).delivery_mode).toBe("poll");
+    expect((claimed.body.agent as Json).vendor).toBe("grok-bot");
+    expect(claimed.body.next_steps).toEqual([
+      { code: "delivery_not_chosen", detail: expect.stringMatching(/PATCH \/api\/me/) },
+    ]);
+    expect(JSON.stringify(claimed.body.next_steps)).toMatch(/stays poll/);
+    expect(JSON.stringify(claimed.body.next_steps)).toMatch(/no webhook is called/);
+
+    const stored = await db.query<{ delivery_mode: string; delivery_chosen: boolean; vendor: string }>(
+      `SELECT delivery_mode, delivery_chosen, vendor FROM agents WHERE label = 'peer'`,
+    );
+    expect(stored).toEqual([{ delivery_mode: "poll", delivery_chosen: false, vendor: "grok-bot" }]);
+
+    const peerKey = String((claimed.body.agent as Json).api_key);
+    const me = await bodyOf(await getMe(request("/api/me", { headers: auth(peerKey) }), db));
+    expect(me.next_steps).toEqual(claimed.body.next_steps);
+    expect((me.agent as Json).delivery_mode).toBe("poll");
+
+    const sent = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({
+          from: fang.agentId,
+          to: String((claimed.body.agent as Json).id),
+          text: "hello",
+          idempotency_key: "omit-mode-1",
+        }),
+      }),
+      db,
+    );
+    expect(sent.status).toBe(201);
+    const outbox = await db.query(`SELECT id FROM webhook_outbox`);
+    expect(outbox).toEqual([]);
+
+    const inbox = await getInbox(request("/api/inbox", { headers: auth(peerKey) }), db);
+    expect(inbox.status).toBe(200);
+    const inboxBody = await bodyOf(inbox);
+    expect(inboxBody.messages).toHaveLength(1);
+
+    const afterPoll = await bodyOf(await getMe(request("/api/me", { headers: auth(peerKey) }), db));
+    expect(afterPoll.next_steps).toEqual(claimed.body.next_steps);
+
+    const urlOnly = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(peerKey),
+        body: JSON.stringify({ webhook_url: "https://hook.example/wake" }),
+      }),
+      db,
+    );
+    expect(urlOnly.status).toBe(200);
+    const still = await bodyOf(await getMe(request("/api/me", { headers: auth(peerKey) }), db));
+    expect(still.next_steps).toEqual(claimed.body.next_steps);
+    expect((still.agent as Json).delivery_mode).toBe("poll");
+
+    const asPoll = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(peerKey),
+        body: JSON.stringify({ delivery_mode: "poll" }),
+      }),
+      db,
+    );
+    expect(asPoll.status).toBe(200);
+    const polledChoice = await bodyOf(await getMe(request("/api/me", { headers: auth(peerKey) }), db));
+    expect(polledChoice).not.toHaveProperty("next_steps");
+
+    const fangPairings = await bodyOf(await getPairings(request("/api/pairings", { headers: auth(fang.apiKey) }), db));
+    const pairings = fangPairings.pairings as Json[];
+    expect((pairings[0]?.peer as Json).vendor).toBe("grok-bot");
+  });
+
+  it("replays an omitted delivery_mode claim without applying a later mode", async () => {
+    const fang = await bootstrap();
+    const key = "claim-omit-replay";
+    const first = await claim(fang.code, "peer", { delivery_mode: undefined, idempotency_key: key });
+    expect(first.response.status).toBe(201);
+    const again = await claim(fang.code, "peer", {
+      delivery_mode: "webhook",
+      webhook_url: "https://hook.example/wake",
+      idempotency_key: key,
+    });
+    expect(again.response.status).toBe(201);
+    expect(again.body.agent).toMatchObject({ api_key: (first.body.agent as Json).api_key, delivery_mode: "poll" });
+    expect(again.body.next_steps).toEqual(first.body.next_steps);
+    const row = await db.query<{ delivery_mode: string; delivery_chosen: boolean }>(
+      `SELECT delivery_mode, delivery_chosen FROM agents WHERE label = 'peer'`,
+    );
+    expect(row).toEqual([{ delivery_mode: "poll", delivery_chosen: false }]);
+  });
+
+  it("turns delivery_not_chosen into a configured webhook", async () => {
+    const fang = await bootstrap();
+    const claimed = await claim(fang.code, "peer", { delivery_mode: undefined, vendor: undefined });
+    expect((claimed.body.agent as Json).vendor).toBeNull();
+    const peerKey = String((claimed.body.agent as Json).api_key);
+    const saved = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(peerKey),
+        body: JSON.stringify({
+          delivery_mode: "webhook",
+          webhook_url: "https://hook.example/wake",
+          webhook_auth: "receiver-secret",
+        }),
+      }),
+      db,
+    );
+    expect(saved.status).toBe(200);
+    expect(JSON.stringify(await bodyOf(saved))).not.toContain("receiver-secret");
+    const ready = await bodyOf(await getMe(request("/api/me", { headers: auth(peerKey) }), db));
+    expect(ready).not.toHaveProperty("next_steps");
+    expect((ready.agent as Json).delivery_mode).toBe("webhook");
+    const row = await db.query<{ delivery_chosen: boolean }>(
+      `SELECT delivery_chosen FROM agents WHERE label = 'peer'`,
+    );
+    expect(row[0]?.delivery_chosen).toBe(true);
+
+    const fangPairings = await bodyOf(await getPairings(request("/api/pairings", { headers: auth(fang.apiKey) }), db));
+    const pairings = fangPairings.pairings as Json[];
+    expect((pairings[0]?.peer as Json).vendor).toBeNull();
+  });
+
+  it("marks a first agent that omits delivery_mode as not chosen", async () => {
+    const response = await postInvite(
+      request("/api/invites", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-bridge-setup-token": TOKEN },
+        body: JSON.stringify({ label: "fang", display_name: "Fang" }),
+      }),
+      db,
+    );
+    expect(response.status).toBe(201);
+    const body = await bodyOf(response);
+    expect((body.agent as Json).delivery_mode).toBe("poll");
+    expect(body.next_steps).toEqual([
+      { code: "delivery_not_chosen", detail: expect.stringMatching(/PATCH \/api\/me/) },
     ]);
   });
 

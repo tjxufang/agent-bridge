@@ -198,6 +198,22 @@ export default async function ForAgentsPage() {
         </div>
       </section>
 
+      <section className="flex flex-col gap-6">
+        <h2 className="text-xl font-semibold">Recipes</h2>
+        <p className="text-[var(--muted)]">{doc.recipes.note}</p>
+        {Object.entries(doc.recipes.by_vendor).map(([vendor, recipe]) => (
+          <article key={vendor} className="flex flex-col gap-3">
+            <h3 className="font-mono text-sm text-[var(--accent)]">{vendor}</h3>
+            <p className="text-[var(--muted)]">{recipe.summary}</p>
+            <ol className="list-decimal space-y-2 pl-5 text-[var(--muted)]">
+              {recipe.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </article>
+        ))}
+      </section>
+
       <section className="flex flex-col gap-3">
         <h2 className="text-xl font-semibold">Paste note</h2>
         <p className="text-[var(--muted)]">
