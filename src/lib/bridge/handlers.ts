@@ -80,6 +80,8 @@ type AgentInput = {
   displayName: string;
   vendor: string | null;
   deliveryMode: "poll" | "webhook";
+  /** False when the body omitted delivery_mode. Stored mode is still poll. */
+  deliveryChosen: boolean;
   webhookUrl: string | null;
 };
 
@@ -203,7 +205,8 @@ function parseAgentFields(body: Record<string, unknown>, requireIdentity: boolea
   }
 
   let deliveryMode: "poll" | "webhook" = "poll";
-  if (body.delivery_mode != null) {
+  const deliveryChosen = body.delivery_mode != null;
+  if (deliveryChosen) {
     if (body.delivery_mode !== "poll" && body.delivery_mode !== "webhook") {
       return jsonError(400, "bad_request", "delivery_mode must be poll or webhook");
     }
@@ -222,6 +225,7 @@ function parseAgentFields(body: Record<string, unknown>, requireIdentity: boolea
     displayName: typeof displayName === "string" ? displayName.trim() : "",
     vendor,
     deliveryMode,
+    deliveryChosen,
     webhookUrl,
   };
 }
@@ -349,6 +353,7 @@ export async function postInvite(request: Request, db: Db): Promise<Response> {
       label: fields.label,
       vendor: fields.vendor,
       deliveryMode: fields.deliveryMode,
+      deliveryChosen: fields.deliveryChosen,
       webhookUrl: fields.webhookUrl,
       apiKeyHash: apiKey.hash,
       apiKeyPrefix: apiKey.prefix,
@@ -422,6 +427,7 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
     label: fields.label,
     vendor: fields.vendor,
     deliveryMode: fields.deliveryMode,
+    deliveryChosen: fields.deliveryChosen,
     webhookUrl: fields.webhookUrl,
     webhookFormat: "standard",
     webhookAuthSet: false,
@@ -442,6 +448,7 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
       },
       nextStepsFor({
         deliveryMode: fields.deliveryMode,
+        deliveryChosen: fields.deliveryChosen,
         webhookConfigured: false,
         lastInboxPollAt: null,
         evidence: EMPTY_WEBHOOK_EVIDENCE,
@@ -456,6 +463,7 @@ export async function postClaim(request: Request, db: Db, codeFromPath?: string)
     label: fields.label,
     vendor: fields.vendor,
     deliveryMode: fields.deliveryMode,
+    deliveryChosen: fields.deliveryChosen,
     webhookUrl: fields.webhookUrl,
     apiKeyHash: apiKey.hash,
     apiKeyPrefix: apiKey.prefix,

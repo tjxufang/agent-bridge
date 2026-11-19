@@ -14,6 +14,8 @@ export type Agent = {
   label: string;
   vendor: string | null;
   deliveryMode: DeliveryMode;
+  /** False when create omitted delivery_mode and no later PATCH sent one. */
+  deliveryChosen: boolean;
   webhookUrl: string | null;
   /** Wake body format. standard matches the original ids-only POST. */
   webhookFormat: WebhookFormat;
@@ -193,6 +195,7 @@ function mapAgent(row: Row): Agent {
     label: asString(row.label),
     vendor: row.vendor == null ? null : asString(row.vendor),
     deliveryMode: asMode(row.delivery_mode),
+    deliveryChosen: row.delivery_chosen == null ? true : asBool(row.delivery_chosen),
     webhookUrl: row.webhook_url == null ? null : asString(row.webhook_url),
     webhookFormat: webhookFormatOrStandard(row.webhook_format),
     webhookAuthSet: asBool(row.webhook_auth_set),
@@ -202,7 +205,7 @@ function mapAgent(row: Row): Agent {
 }
 
 const AGENT_COLUMNS = `
-  a.id, a.user_id, a.label, a.vendor, a.delivery_mode, a.webhook_url, a.webhook_format,
+  a.id, a.user_id, a.label, a.vendor, a.delivery_mode, a.delivery_chosen, a.webhook_url, a.webhook_format,
   (a.webhook_auth IS NOT NULL) AS webhook_auth_set,
   a.api_key_prefix, a.created_at, u.display_name
 `;
@@ -314,6 +317,7 @@ export async function updateAgentDelivery(
   if (patch.deliveryMode !== undefined) {
     params.push(patch.deliveryMode);
     sets.push(`delivery_mode = $${params.length}`);
+    sets.push(`delivery_chosen = true`);
   }
   if (patch.webhookUrl !== undefined) {
     params.push(patch.webhookUrl);
@@ -339,6 +343,7 @@ export async function createAgentAndInvite(
     label: string;
     vendor: string | null;
     deliveryMode: DeliveryMode;
+    deliveryChosen: boolean;
     webhookUrl: string | null;
     apiKeyHash: string;
     apiKeyPrefix: string;
@@ -353,14 +358,14 @@ export async function createAgentAndInvite(
      ),
      new_agent AS (
        INSERT INTO agents (
-         user_id, label, vendor, delivery_mode, webhook_url, api_key_hash, api_key_prefix
+         user_id, label, vendor, delivery_mode, delivery_chosen, webhook_url, api_key_hash, api_key_prefix
        )
-       SELECT id, $2, $3, $4, $5, $6, $7 FROM new_user
+       SELECT id, $2, $3, $4, $5, $6, $7, $8 FROM new_user
        RETURNING id
      ),
      inv AS (
        INSERT INTO invites (code_hash, code_prefix, created_by_agent_id, expires_at)
-       SELECT $8, $9, id, $10::timestamptz FROM new_agent
+       SELECT $9, $10, id, $11::timestamptz FROM new_agent
        RETURNING expires_at
      )
      SELECT new_agent.id AS agent_id, inv.expires_at
@@ -370,6 +375,7 @@ export async function createAgentAndInvite(
       input.label,
       input.vendor,
       input.deliveryMode,
+      input.deliveryChosen,
       input.webhookUrl,
       input.apiKeyHash,
       input.apiKeyPrefix,
@@ -446,6 +452,7 @@ export async function claimInviteOnce(
     label: string;
     vendor: string | null;
     deliveryMode: DeliveryMode;
+    deliveryChosen: boolean;
     webhookUrl: string | null;
     apiKeyHash: string;
     apiKeyPrefix: string;
@@ -460,7 +467,7 @@ export async function claimInviteOnce(
     `SELECT outcome, replay_nonce, replay_ciphertext
      FROM bridge_claim_with_replay(
        $1, $2, $3, $4, $5, $6, $7, $8, $9,
-       $10::uuid, $11::uuid, $12::uuid, $13, $14
+       $10::uuid, $11::uuid, $12::uuid, $13, $14, $15
      )`,
     [
       input.codeHash,
@@ -477,6 +484,7 @@ export async function claimInviteOnce(
       input.pairingId,
       input.replayNonce,
       input.replayCiphertext,
+      input.deliveryChosen,
     ],
   );
   const row = rows[0];
@@ -1093,6 +1101,7 @@ export async function deliveryFactsForAgent(db: Db, agent: Agent): Promise<Deliv
   const row = rows[0];
   return {
     deliveryMode: agent.deliveryMode,
+    deliveryChosen: agent.deliveryChosen !== false,
     webhookConfigured: Boolean(agent.webhookUrl) && agent.webhookAuthSet,
     lastInboxPollAt: asIso(row?.last_inbox_poll_at),
     evidence: {

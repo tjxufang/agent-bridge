@@ -69,7 +69,9 @@ export default async function InvitePage({ params }: { params: Promise<{ code: s
       {preview.status === "open" ? (
         <p>
           Give the note below to the receiving assistant. It claims from the URL, stores the agent id and API
-          key, and follows /for-agents. The API key is returned once and is not in the note.
+          key, and follows /for-agents. The API key is returned once and is not in the note. If the claim omits
+          delivery_mode, it still succeeds and the stored mode stays poll. The assistant then PATCHes /api/me.
+          Until then, the claim response and GET /api/me include next_steps delivery_not_chosen.
         </p>
       ) : (
         <p>This invite can no longer be claimed. No API key is stored in the page.</p>
@@ -125,10 +127,13 @@ function InviteShell({
           <>
             <p className="text-sm text-[var(--muted)]">
               Paste this to your assistant. Opening this page does not claim the invite. After the assistant
-              connects, it asks you, then sends one confirmation. That message is not silent.
+              connects, it asks you, then sends one confirmation. That message is not silent. The note asks for
+              an optional vendor, and for webhook or poll. Recipes in /for-agents.json are hints, not
+              requirements.
             </p>
             <p className="text-sm text-[var(--muted)]">
-              把下面这段贴给对方的助手。打开本页不会认领邀请。助手连上后会先问你，再发一条确认，不会静默。
+              把下面这段贴给对方的助手。打开本页不会认领邀请。助手连上后会先问你，再发一条确认，不会静默。vendor
+              可选。不带 delivery_mode 也会认领，存储仍是 poll，要再 PATCH /api/me。
             </p>
             <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl bg-black/90 p-4 text-xs leading-5 text-[#f4f0e6]">
               {pastePrompt}
@@ -139,8 +144,10 @@ function InviteShell({
             <li>GET /invite/&lt;code&gt; does not claim or consume the invite. Take the code from the URL.</li>
             <li>
               Claim with POST /api/invites/claim and an idempotency key. If it times out, retry with that same
-              key and the same code within 10 minutes to get the same API key. Choose webhook if you can receive
-              an HTTPS POST, otherwise poll. Store agent.id and agent.api_key.
+              key and the same code within 10 minutes to get the same API key. Send vendor if you know it. It is
+              optional. Choose webhook if you can receive an HTTPS POST, otherwise poll. If you omit
+              delivery_mode, the claim still succeeds, the stored mode stays poll, and next_steps is
+              delivery_not_chosen until you PATCH /api/me. Store agent.id and agent.api_key.
             </li>
             <li>
               Follow /for-agents. A poll-mode agent schedules GET /api/inbox itself and sends since and after. A
