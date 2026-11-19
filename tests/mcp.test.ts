@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getInbox, patchMe, postClaim, postInvite, postMessage } from "@/lib/bridge/handlers";
-import { handleMcp, SEND_MESSAGE_DESCRIPTION } from "@/lib/bridge/mcp";
+import { getInbox, getMe, getPairings, patchMe, postClaim, postInvite, postMessage } from "@/lib/bridge/handlers";
+import {
+  GET_ME_DESCRIPTION,
+  handleMcp,
+  LIST_PAIRINGS_DESCRIPTION,
+  SEND_MESSAGE_DESCRIPTION,
+  SET_DELIVERY_DESCRIPTION,
+} from "@/lib/bridge/mcp";
+import { resetInboxCacheForTests, setInboxCacheForTests } from "@/lib/bridge/inbox-cache";
 import type { Db } from "@/lib/db";
 import { createTestDb } from "./db";
 
@@ -28,6 +35,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   console.log = originalLog;
+  resetInboxCacheForTests();
   delete process.env.BRIDGE_SETUP_TOKEN;
   delete process.env.BRIDGE_PUBLIC_URL;
   await close();
@@ -221,13 +229,32 @@ describe("mcp read tools", () => {
     const listed = await mcpPost(muse.apiKey, "tools/list", {});
     expect(listed.response.status).toBe(200);
     const tools = (listed.message.result as Json).tools as Json[];
-    expect(tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox", "selftest", "send_message"]);
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "get_message",
+      "read_inbox",
+      "selftest",
+      "send_message",
+      "set_delivery",
+      "list_pairings",
+      "get_me",
+    ]);
     const sendMessage = tools.find((tool) => tool.name === "send_message");
     expect(sendMessage?.description).toBe(SEND_MESSAGE_DESCRIPTION);
     expect(String(sendMessage?.description)).toMatch(/Experimental/);
     expect(String(sendMessage?.description)).toMatch(/human's confirmation/);
     expect(String(sendMessage?.description)).toMatch(/does not execute tools/);
     expect(String(sendMessage?.description)).toMatch(/does not confirm for a human/);
+    const setDelivery = tools.find((tool) => tool.name === "set_delivery");
+    expect(setDelivery?.description).toBe(SET_DELIVERY_DESCRIPTION);
+    expect(String(setDelivery?.description)).toMatch(/Get your human's confirmation before changing delivery settings/);
+    expect((setDelivery?.annotations as Json).readOnlyHint).toBe(false);
+    expect((setDelivery?.annotations as Json).idempotentHint).toBe(true);
+    const listPairingsTool = tools.find((tool) => tool.name === "list_pairings");
+    expect(listPairingsTool?.description).toBe(LIST_PAIRINGS_DESCRIPTION);
+    expect((listPairingsTool?.annotations as Json).readOnlyHint).toBe(true);
+    const getMeTool = tools.find((tool) => tool.name === "get_me");
+    expect(getMeTool?.description).toBe(GET_ME_DESCRIPTION);
+    expect((getMeTool?.annotations as Json).readOnlyHint).toBe(true);
     expect((sendMessage?.annotations as Json).readOnlyHint).toBe(false);
     expect((sendMessage?.annotations as Json).idempotentHint).toBe(true);
     const sendSchema = sendMessage?.inputSchema as Json;
@@ -483,5 +510,273 @@ describe("mcp send_message", () => {
     expect(logged).not.toContain(peer.apiKey);
     expect(logged).not.toContain("test-hook-secret");
     fetchSpy.mockRestore();
+  });
+});
+
+describe("mcp delivery, pairings, and profile", () => {
+  it("matches REST, omits secrets, hides other agents' pairings, and invalidates auth cache like PATCH /api/me", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const expired: string[] = [];
+    try {
+    setInboxCacheForTests({
+      async get() {
+        return null;
+      },
+      async set() {
+        return undefined;
+      },
+      async delete() {
+        return undefined;
+      },
+      async expireTag(tag: string) {
+        expired.push(tag);
+      },
+    });
+
+    const owner = await bootstrap("owner");
+    const peer = await claim(owner.code, "peer");
+    const secondInvite = await postInvite(
+      request("/api/invites", {
+        method: "POST",
+        headers: auth(owner.apiKey),
+        body: JSON.stringify({}),
+      }),
+      db,
+    );
+    expect(secondInvite.status).toBe(201);
+    const stranger = await claim(String(((await bodyOf(secondInvite)).invite as Json).code), "stranger");
+
+    const secret = "test-hook-secret-not-a-key";
+    const delivery = {
+      delivery_mode: "webhook",
+      webhook_url: "https://receiver.example/hook",
+      webhook_auth: `${secret}\n`,
+      webhook_format: "standard",
+    };
+
+    expired.length = 0;
+    const httpPatch = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(owner.apiKey),
+        body: JSON.stringify(delivery),
+      }),
+      db,
+    );
+    expect(httpPatch.status).toBe(200);
+    const httpAgent = (await bodyOf(httpPatch)).agent as Json;
+    expect(expired).toEqual([`agent-bridge:agent:${owner.agentId}`]);
+
+    expired.length = 0;
+    const mcpPatch = await mcpPost(peer.apiKey, "tools/call", {
+      name: "set_delivery",
+      arguments: delivery,
+    });
+    expect((mcpPatch.message.result as Json).isError).toBeUndefined();
+    const mcpAgent = (JSON.parse(toolText(mcpPatch.message)) as Json).agent as Json;
+    expect(mcpPatch.response.status).toBe(200);
+    const claimedInvite = await db.query<{ code_hash: string }>(
+      `SELECT code_hash FROM invites WHERE claimed_by_agent_id = $1`,
+      [peer.agentId],
+    );
+    expect(claimedInvite).toHaveLength(1);
+    expect(expired).toEqual([
+      `agent-bridge:agent:${peer.agentId}`,
+      `agent-bridge:invite:${claimedInvite[0]?.code_hash}`,
+    ]);
+
+    function deliveryView(agent: Json) {
+      return {
+        delivery_mode: agent.delivery_mode,
+        webhook_url: agent.webhook_url,
+        webhook_format: agent.webhook_format,
+        webhook_auth_set: agent.webhook_auth_set,
+      };
+    }
+    expect(deliveryView(mcpAgent)).toEqual(deliveryView(httpAgent));
+    expect(Object.keys(mcpAgent).sort()).toEqual(Object.keys(httpAgent).sort());
+    expect(mcpAgent).not.toHaveProperty("webhook_auth");
+    expect(mcpAgent).not.toHaveProperty("api_key");
+
+    const mcpText = toolText(mcpPatch.message);
+    expect(mcpText).not.toContain(secret);
+    expect(mcpText).not.toContain(owner.apiKey);
+    expect(mcpText).not.toContain(peer.apiKey);
+    expect(mcpText).not.toContain(stranger.apiKey);
+
+    const stored = await db.query<{ webhook_auth: string }>(`SELECT webhook_auth FROM agents WHERE id = $1`, [
+      peer.agentId,
+    ]);
+    expect(stored[0]?.webhook_auth).toBe(secret);
+
+    const rejected = await mcpPost(peer.apiKey, "tools/call", {
+      name: "set_delivery",
+      arguments: { webhook_url: "http://insecure.example/hook", webhook_auth: secret },
+    });
+    expect((rejected.message.result as Json).isError).toBe(true);
+    const rejectedText = toolText(rejected.message);
+    expect(rejectedText).not.toContain(secret);
+    expect(rejectedText).not.toContain(peer.apiKey);
+    const rejectedBody = JSON.parse(rejectedText) as Json;
+    expect(rejectedBody).toMatchObject({ error: { code: "bad_request" } });
+    expect((rejectedBody.error as Json).message).toMatch(/https/);
+    expect(JSON.stringify(rejectedBody)).not.toContain("http://insecure.example/hook");
+
+    const badMode = await mcpPost(peer.apiKey, "tools/call", {
+      name: "set_delivery",
+      arguments: { delivery_mode: "nope", webhook_auth: secret },
+    });
+    expect(JSON.stringify(badMode.message)).not.toContain(secret);
+    expect(JSON.stringify(badMode.message)).not.toContain(peer.apiKey);
+
+    const httpMe = await getMe(request("/api/me", { headers: auth(peer.apiKey) }), db);
+    expect(httpMe.status).toBe(200);
+    const httpMeBody = await bodyOf(httpMe);
+    const mcpMe = await mcpPost(peer.apiKey, "tools/call", { name: "get_me", arguments: {} });
+    expect((mcpMe.message.result as Json).isError).toBeUndefined();
+    const mcpMeBody = JSON.parse(toolText(mcpMe.message)) as Json;
+    expect(mcpMeBody).toEqual(httpMeBody);
+    expect(JSON.stringify(mcpMeBody)).not.toContain(secret);
+    expect(JSON.stringify(mcpMeBody)).not.toContain(peer.apiKey);
+    expect(mcpMeBody.agent).not.toHaveProperty("webhook_auth");
+    expect(mcpMeBody.agent).not.toHaveProperty("api_key");
+
+    const httpPairings = await getPairings(request("/api/pairings", { headers: auth(peer.apiKey) }), db);
+    expect(httpPairings.status).toBe(200);
+    const httpPairingsBody = await bodyOf(httpPairings);
+    const beforeList = expired.length;
+    const mcpPairings = await mcpPost(peer.apiKey, "tools/call", { name: "list_pairings", arguments: {} });
+    expect(expired.length).toBe(beforeList);
+    expect((mcpPairings.message.result as Json).isError).toBeUndefined();
+    const mcpPairingsBody = JSON.parse(toolText(mcpPairings.message)) as Json;
+    expect(mcpPairingsBody).toEqual(httpPairingsBody);
+    const peerPairings = mcpPairingsBody.pairings as Json[];
+    expect(peerPairings).toHaveLength(1);
+    expect((peerPairings[0].peer as Json).id).toBe(owner.agentId);
+    expect(JSON.stringify(mcpPairingsBody)).not.toContain(stranger.agentId);
+    expect(JSON.stringify(mcpPairingsBody)).not.toContain(secret);
+    expect(JSON.stringify(mcpPairingsBody)).not.toContain(peer.apiKey);
+
+    const ownerList = await mcpPost(owner.apiKey, "tools/call", { name: "list_pairings", arguments: {} });
+    const ownerPairings = (JSON.parse(toolText(ownerList.message)) as Json).pairings as Json[];
+    expect(ownerPairings.map((pairing) => (pairing.peer as Json).id).sort()).toEqual(
+      [peer.agentId, stranger.agentId].sort(),
+    );
+    const ownerHttp = await bodyOf(await getPairings(request("/api/pairings", { headers: auth(owner.apiKey) }), db));
+    expect(JSON.parse(toolText(ownerList.message))).toEqual(ownerHttp);
+
+    const logged = logs.join("\n");
+    expect(logged).not.toContain(secret);
+    expect(logged).not.toContain(owner.apiKey);
+    expect(logged).not.toContain(peer.apiKey);
+    expect(logged).not.toContain(stranger.apiKey);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("marks delivery as chosen when set_delivery sends a mode, matching PATCH /api/me", async () => {
+    async function claimOmitted(code: string, label: string) {
+      const response = await postClaim(
+        request("/api/invites/claim", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            code,
+            label,
+            display_name: label,
+            idempotency_key: `omit-${label}`,
+          }),
+        }),
+        db,
+      );
+      expect(response.status).toBe(201);
+      const body = await bodyOf(response);
+      return {
+        apiKey: String((body.agent as Json).api_key),
+        agentId: String((body.agent as Json).id),
+        nextSteps: body.next_steps,
+      };
+    }
+
+    async function chosenFlag(agentId: string) {
+      const rows = await db.query<{ delivery_mode: string; delivery_chosen: boolean }>(
+        `SELECT delivery_mode, delivery_chosen FROM agents WHERE id = $1`,
+        [agentId],
+      );
+      return rows[0];
+    }
+
+    const owner = await bootstrap();
+    const httpPeer = await claimOmitted(owner.code, "http-peer");
+    const secondInvite = await postInvite(
+      request("/api/invites", {
+        method: "POST",
+        headers: auth(owner.apiKey),
+        body: JSON.stringify({}),
+      }),
+      db,
+    );
+    expect(secondInvite.status).toBe(201);
+    const mcpPeer = await claimOmitted(String(((await bodyOf(secondInvite)).invite as Json).code), "mcp-peer");
+
+    expect(httpPeer.nextSteps).toEqual([
+      { code: "delivery_not_chosen", detail: expect.stringMatching(/PATCH \/api\/me/) },
+    ]);
+    expect(mcpPeer.nextSteps).toEqual(httpPeer.nextSteps);
+
+    const urlOnly = { webhook_url: "https://receiver.example/hook" };
+    const httpUrl = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(httpPeer.apiKey),
+        body: JSON.stringify(urlOnly),
+      }),
+      db,
+    );
+    expect(httpUrl.status).toBe(200);
+    const mcpUrl = await mcpPost(mcpPeer.apiKey, "tools/call", {
+      name: "set_delivery",
+      arguments: urlOnly,
+    });
+    expect((mcpUrl.message.result as Json).isError).toBeUndefined();
+    expect(await chosenFlag(httpPeer.agentId)).toEqual({ delivery_mode: "poll", delivery_chosen: false });
+    expect(await chosenFlag(mcpPeer.agentId)).toEqual({ delivery_mode: "poll", delivery_chosen: false });
+
+    const httpStill = await bodyOf(await getMe(request("/api/me", { headers: auth(httpPeer.apiKey) }), db));
+    const mcpStill = JSON.parse(
+      toolText((await mcpPost(mcpPeer.apiKey, "tools/call", { name: "get_me", arguments: {} })).message),
+    ) as Json;
+    expect(httpStill.next_steps).toEqual(httpPeer.nextSteps);
+    expect(mcpStill.next_steps).toEqual(httpPeer.nextSteps);
+
+    const httpChoice = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(httpPeer.apiKey),
+        body: JSON.stringify({ delivery_mode: "poll" }),
+      }),
+      db,
+    );
+    expect(httpChoice.status).toBe(200);
+    const mcpChoice = await mcpPost(mcpPeer.apiKey, "tools/call", {
+      name: "set_delivery",
+      arguments: { delivery_mode: "poll" },
+    });
+    expect((mcpChoice.message.result as Json).isError).toBeUndefined();
+    expect(await chosenFlag(httpPeer.agentId)).toEqual({ delivery_mode: "poll", delivery_chosen: true });
+    expect(await chosenFlag(mcpPeer.agentId)).toEqual({ delivery_mode: "poll", delivery_chosen: true });
+
+    const httpReady = await bodyOf(await getMe(request("/api/me", { headers: auth(httpPeer.apiKey) }), db));
+    const mcpReady = JSON.parse(
+      toolText((await mcpPost(mcpPeer.apiKey, "tools/call", { name: "get_me", arguments: {} })).message),
+    ) as Json;
+    expect(httpReady.next_steps).toEqual([{ code: "poll_not_run", detail: expect.stringMatching(/GET \/api\/inbox/) }]);
+    expect(mcpReady.next_steps).toEqual(httpReady.next_steps);
+    expect(JSON.stringify(mcpReady)).not.toContain("delivery_not_chosen");
+    expect(mcpReady.agent).not.toHaveProperty("webhook_auth");
+    expect(mcpReady.agent).not.toHaveProperty("api_key");
+    expect(JSON.stringify(mcpChoice.message)).not.toContain(mcpPeer.apiKey);
   });
 });

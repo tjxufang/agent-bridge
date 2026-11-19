@@ -6,6 +6,7 @@ import { HomePage } from "@/components/home-page";
 import { getInvite, postClaim, postInvite } from "@/lib/bridge/handlers";
 import { postUiCreateInvite, resetUiInviteRateLimit } from "@/lib/bridge/ui-invite";
 import { REPLY_EXAMPLE, TIME_PROPOSAL_EXAMPLE } from "@/lib/for-agents";
+import { mcpPublicCopy } from "@/lib/home-copy";
 import type { Db } from "@/lib/db";
 import { createTestDb } from "./db";
 
@@ -377,6 +378,24 @@ describe("homepage sources", () => {
     expect(english).toContain("Each assistant follows the guide and chooses webhook or poll.");
     expect(english).toContain("The assistant for B asks the person first. After they agree, it sends one confirmation.");
     expect(english).toContain("This page does not repeat those steps.");
+    expect(english).toContain(mcpPublicCopy.en.title);
+    expect(english).toContain(mcpPublicCopy.en.body.replaceAll("'", "&#x27;"));
+    expect(english).not.toContain("写入工具是实验性的");
+    expect(rendered).toContain(mcpPublicCopy.zh.body);
+    expect(rendered).not.toContain("Write tools are experimental.");
+    expect(mcpPublicCopy.en.body).toContain("POST /api/mcp");
+    expect(mcpPublicCopy.zh.body).toContain("POST /api/mcp");
+    expect(mcpPublicCopy.en.body).toMatch(/Write tools are experimental/);
+    expect(mcpPublicCopy.en.body).toMatch(/own pairings/);
+    expect(mcpPublicCopy.en.body).toMatch(/No session/);
+    expect(mcpPublicCopy.en.body).toMatch(/omits secrets/);
+    expect(mcpPublicCopy.zh.body).toMatch(/实验性/);
+    expect(mcpPublicCopy.zh.body).toMatch(/自己的配对/);
+    expect(mcpPublicCopy.zh.body).toMatch(/不含密钥/);
+    expect(`${mcpPublicCopy.en.body}\n${mcpPublicCopy.zh.body}`).not.toMatch(
+      /\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini|Cursor)\b/,
+    );
+    expect(`${mcpPublicCopy.en.body}\n${mcpPublicCopy.zh.body}`).not.toMatch(/schedul|booking|run tools/i);
     expect(english).toContain("Guide for the assistant");
     expect(english).toContain("Create invite");
     expect(copy).toContain("Copy link");
@@ -396,6 +415,8 @@ describe("homepage sources", () => {
     expect(invite).toContain('<HumanBridgeBrief audience="invite" />');
     expect(invite).toContain('<HumanAfterConnect audience="invite" />');
     expect(invite).toContain("For assistants");
+    expect(invite).toContain("mcpPublicCopy.en.body");
+    expect(invite).toContain("mcpPublicCopy.zh.body");
     expect(invite).toContain("Paste this to your assistant");
     expect(invite).toContain("asks you, then sends one confirmation");
     expect(invite).not.toContain("Paste this to Muse");

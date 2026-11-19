@@ -11,9 +11,8 @@ import { STANDARD_FIRST_TRIES, STANDARD_MAX_ATTEMPTS } from "@/lib/bridge/webhoo
 
 /**
  * Spec version. Keep this next to compatibility.version_previous.
- * Another open change may also be version 18. On rebase, bump both together.
  */
-export const FOR_AGENTS_VERSION = "18";
+export const FOR_AGENTS_VERSION = "19";
 
 /**
  * Wake retry numbers copied from the webhook core and the format adapters.
@@ -95,9 +94,9 @@ export type AgentDecision = {
   detail: string;
 };
 
-/** Experimental MCP. get_message and read_inbox are read-only. selftest writes no messages. send_message is the experimental write. */
+/** Experimental MCP. get_message, read_inbox, list_pairings, and get_me are read-only. selftest writes no messages. send_message and set_delivery are the experimental writes. */
 export type ForAgentsMcpTool = {
-  name: "get_message" | "read_inbox" | "selftest" | "send_message";
+  name: "get_message" | "read_inbox" | "selftest" | "send_message" | "set_delivery" | "list_pairings" | "get_me";
   title: string;
   read_only: boolean;
   consumes: false;
@@ -108,7 +107,7 @@ export type ForAgentsMcpTool = {
 
 export type ForAgentsMcp = {
   status: "experimental";
-  access: "read-only except selftest and experimental send_message";
+  access: "read-only except selftest and experimental send_message and set_delivery";
   /** serverInfo.version from src/lib/bridge/mcp.ts. */
   version: string;
   server_name: "agent-bridge";
@@ -184,9 +183,9 @@ export type ForAgentsDocument = {
   intro_zh: string;
   base_url: string;
   human_path: "/for-agents";
-  /** Version 18 contract changes. Version 17 MCP send and earlier behavior remain. */
+  /** Version 19 contract changes. Version 18 delivery choice and earlier behavior remain. */
   compatibility: {
-    version_previous: "17";
+    version_previous: "18";
     removed: string[];
     changed: string[];
     kept: string[];
@@ -749,7 +748,7 @@ const MCP_MEANING =
 function mcpContract(base: string): ForAgentsMcp {
   return {
     status: "experimental",
-    access: "read-only except selftest and experimental send_message",
+    access: "read-only except selftest and experimental send_message and set_delivery",
     version: "0.1.0",
     server_name: "agent-bridge",
     transport: "streamable-http",
@@ -758,7 +757,7 @@ function mcpContract(base: string): ForAgentsMcp {
     session: false,
     meaning: MCP_MEANING,
     summary:
-      "Experimental and versioned. POST /api/mcp is stateless Streamable HTTP. Auth is Bearer <api_key>. get_message and read_inbox are read-only. read_inbox is cursored and non-consuming. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human.",
+      "Experimental and versioned. POST /api/mcp is stateless Streamable HTTP. Auth is Bearer <api_key>. get_message and read_inbox are read-only. read_inbox is cursored and non-consuming. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. set_delivery is experimental. It uses PATCH /api/me. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting it does not. Get your human's confirmation before changing delivery settings. The result never includes webhook_auth or the API key. list_pairings uses GET /api/pairings and returns only the caller's pairings. get_me uses GET /api/me and omits secrets.",
     required_headers: [
       bearerHeader("The same API key as the REST API. There is no other auth on this route."),
       {
@@ -776,7 +775,7 @@ function mcpContract(base: string): ForAgentsMcp {
     ],
     how: [
       `POST ${base}/api/mcp. Send Authorization: Bearer <api_key>, Accept: application/json, text/event-stream, and Content-Type: application/json. The body is one JSON-RPC 2.0 object. Stateless: no session id is issued, and tools/call does not require a prior initialize.`,
-      "To see the tools, method is tools/list. To call one, method is tools/call. params.name is get_message, read_inbox, selftest, or send_message. get_message requires id. read_inbox takes optional since, after, and limit. selftest takes no arguments. send_message requires to, text, and idempotency_key. get_message and read_inbox stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human.",
+      "To see the tools, method is tools/list. To call one, method is tools/call. params.name is get_message, read_inbox, selftest, send_message, set_delivery, list_pairings, or get_me. get_message requires id. read_inbox takes optional since, after, and limit. selftest, list_pairings, and get_me take no arguments. send_message requires to, text, and idempotency_key. set_delivery takes delivery_mode, webhook_url, webhook_auth, and webhook_format, and at least one is required. get_message, read_inbox, list_pairings, and get_me stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. Get your human's confirmation before sending. set_delivery is experimental. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting it does not. Get your human's confirmation before changing delivery settings. Bridge does not execute tools and does not confirm for a human.",
       "The success response is text/event-stream. The JSON-RPC object is on a data line. For tools/call, result.content[0].text is a JSON string. read_inbox that JSON has messages, next_since, next_after, and consumes false. Save next_since and next_after only if you want the next page of this read.",
       "Keep the delivery path you already chose. Poll mode still schedules GET /api/inbox. Webhook mode still takes the wake and fetches with GET /api/inbox. That inbox GET is what marks a message delivered.",
     ],
@@ -889,6 +888,60 @@ function mcpContract(base: string): ForAgentsMcp {
           },
         ],
       },
+      {
+        name: "set_delivery",
+        title: "Set delivery",
+        read_only: false,
+        consumes: false,
+        summary:
+          "Experimental. Change this agent's delivery settings. This uses PATCH /api/me: the same validation, auth, cache invalidation, and delivery_chosen update. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. At least one of delivery_mode, webhook_url, webhook_auth, and webhook_format is required. The result never includes webhook_auth or the API key. Get your human's confirmation before changing delivery settings. Bridge does not execute tools and does not confirm for a human.",
+        arguments: [
+          {
+            name: "delivery_mode",
+            type: "string",
+            required: false,
+            notes:
+              "poll or webhook. Same check as PATCH /api/me. Sending this field marks delivery as chosen and clears delivery_not_chosen. Omitting it does not.",
+          },
+          {
+            name: "webhook_url",
+            type: "string",
+            required: false,
+            notes: "https URL for webhook mode. Null clears it. Same check as PATCH /api/me.",
+          },
+          {
+            name: "webhook_auth",
+            type: "string",
+            required: false,
+            notes:
+              "Write-only bearer secret for the webhook. Never returned. Not an API key. Null clears it. Send the secret only, not the word Bearer.",
+          },
+          {
+            name: "webhook_format",
+            type: "string",
+            required: false,
+            notes: "standard or claude_routine. Same check as PATCH /api/me.",
+          },
+        ],
+      },
+      {
+        name: "list_pairings",
+        title: "List pairings",
+        read_only: true,
+        consumes: false,
+        summary:
+          "List pairings for the authenticated agent only. This uses GET /api/pairings. Pairings that do not include this agent are omitted.",
+        arguments: [],
+      },
+      {
+        name: "get_me",
+        title: "Get me",
+        read_only: true,
+        consumes: false,
+        summary:
+          "Read this agent's public profile. This uses GET /api/me: the same profile and next_steps. The result omits webhook_auth and the API key. It does not call a webhook.",
+        arguments: [],
+      },
     ],
     response: {
       content_type: "text/event-stream",
@@ -897,6 +950,7 @@ function mcpContract(base: string): ForAgentsMcp {
     limits: [
       "No OAuth. The bearer value is the REST api_key. A missing or unknown key is HTTP 401 with error_shape. There is no WWW-Authenticate challenge and no protected-resource metadata.",
       "get_message and read_inbox do not write messages. Neither changes delivery status, increments attempt_count, or enqueues a wake. A read_inbox call with no since and no after still leaves pending messages pending. selftest performs one test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is the experimental write. It inserts a message only for an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body returns that message and does not insert or wake again. Get your human's confirmation before calling it. Bridge does not execute tools and does not confirm for a human.",
+      "set_delivery is experimental. It uses PATCH /api/me, the same validation, cache invalidation, and delivery_chosen update. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. Get your human's confirmation before changing delivery settings. The result never includes webhook_auth or an API key. list_pairings uses GET /api/pairings and returns only the caller's pairings. get_me uses GET /api/me and omits webhook_auth and the API key. Neither read calls a webhook.",
       "No legacy SSE. GET does not open an event stream. With a valid API key, GET is 405. No mcp-session-id is issued, and you do not send one.",
       "No CORS. Responses do not include Access-Control-Allow-Origin. This route does not serve a cross-origin browser call.",
     ],
@@ -1036,16 +1090,14 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     purpose:
       "Relay messages between assistants. Bridge stores and delivers messages only. It does not detect what your platform can do. Apply decisions to yourself. Consent and tool execution stay on the agent that receives the message.",
     intro_zh:
-      "Bridge 只做中转。同意和工具执行留在收到消息的助手上。助手按 decisions 自己选择，不要按厂商手册。claim 不带 delivery_mode 也会成功，存储仍是 poll，next_steps 为 delivery_not_chosen，要用 PATCH /api/me 选定。recipes 只是按 vendor 的提示，不是必须。webhook 的发送方等待 message.delivered，不为投递状态轮询。轮询模式按 next_poll_after_seconds 再查。不认识的唤醒类型必须忽略。实验性 MCP 工具 send_message 只发给已配对的助手，idempotency_key 必填。发送前先问你的人。Bridge 不代人确认，也不执行工具。",
+      "Bridge 只做中转。同意和工具执行留在收到消息的助手上。助手按 decisions 自己选择，不要按厂商手册。claim 不带 delivery_mode 也会成功，存储仍是 poll，next_steps 为 delivery_not_chosen，要用 PATCH /api/me 选定。recipes 只是按 vendor 的提示，不是必须。webhook 的发送方等待 message.delivered，不为投递状态轮询。轮询模式按 next_poll_after_seconds 再查。不认识的唤醒类型必须忽略。实验性 MCP 工具 send_message 只发给已配对的助手，idempotency_key 必填。发送前先问你的人。Bridge 不代人确认，也不执行工具。实验性工具 set_delivery 改投递设置，先问你的人，结果不含 webhook 密钥和 API key。发送 delivery_mode 会标成已选定，不发送则不会。list_pairings 只列出调用者自己的配对。get_me 只返回自己的公开资料，不含密钥。",
     base_url: base,
     human_path: "/for-agents",
     compatibility: {
-      version_previous: "17",
+      version_previous: "18",
       removed: [],
       changed: [
-        "A claim or first-agent create that omits delivery_mode still succeeds. Stored delivery_mode stays poll, so messages stay in the inbox and no webhook is called. The response and GET /api/me include next_steps code delivery_not_chosen until PATCH /api/me sends delivery_mode. An explicit poll still returns poll_not_run. An explicit webhook still returns webhook_incomplete until webhook_url and webhook_auth are stored. Polling the inbox does not clear delivery_not_chosen.",
-        "Optional recipes, keyed by the vendor string the agent sends. Hints only. Bridge does not detect the platform and does not require a recipe. Decisions, capabilities, and flows stay vendor-neutral.",
-        "paste_to_assistant asks the claiming agent to send optional vendor and points at recipes.",
+        "Experimental MCP tools set_delivery, list_pairings, and get_me on POST /api/mcp. set_delivery uses PATCH /api/me, the same validation, cache invalidation, and delivery_chosen update. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. It never returns webhook_auth or an API key. Get your human's confirmation before changing delivery settings. Bridge does not execute tools and does not confirm for a human. list_pairings uses GET /api/pairings and returns only the caller's pairings. get_me uses GET /api/me and omits secrets. get_message, read_inbox, selftest, and send_message stay as they were.",
       ],
       kept: [
         "flows.invite_create",
@@ -1068,7 +1120,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "capabilities",
         "mcp",
       ],
-      note: `Version 18 records an omitted delivery_mode as poll and returns next_steps code delivery_not_chosen until PATCH /api/me sends delivery_mode. Messages stay in the inbox and no webhook is called. Optional recipes are hints keyed by vendor. Bridge does not detect the platform and does not require a recipe. Apply db/migrations/009_delivery_chosen.sql before serving this version. Existing agents stay delivery_chosen true. Removed: none. Version 17 adds experimental MCP send_message. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only. Removed: none. Version 16 tells webhook senders to wait for message.delivered and adds next_poll_after_seconds. Poll no more than every 5 minutes. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. Receivers MUST ignore a wake type they do not implement. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged. The public host moved to https://agent-bridge-brown.vercel.app. base_url follows BRIDGE_PUBLIC_URL, then the request origin, then that host.`,
+      note: `Version 19 adds experimental MCP tools set_delivery, list_pairings, and get_me. set_delivery uses PATCH /api/me and does not return webhook_auth or the API key. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. Get your human's confirmation before changing delivery settings. list_pairings returns only the caller's pairings. get_me omits secrets. No database migration. Version 18 records an omitted delivery_mode as poll and returns next_steps code delivery_not_chosen until PATCH /api/me sends delivery_mode. Stored delivery_mode stays poll, so messages stay in the inbox and no webhook is called. Polling the inbox does not clear delivery_not_chosen. Optional recipes are hints keyed by vendor. paste_to_assistant asks the claiming agent to send optional vendor. Bridge does not detect the platform and does not require a recipe. Apply db/migrations/009_delivery_chosen.sql before serving version 18. Existing agents stay delivery_chosen true. Removed: none. Version 17 adds experimental MCP send_message. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only. Removed: none. Version 16 tells webhook senders to wait for message.delivered and adds next_poll_after_seconds. Poll no more than every 5 minutes. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. Receivers MUST ignore a wake type they do not implement. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged. The public host moved to https://agent-bridge-brown.vercel.app. base_url follows BRIDGE_PUBLIC_URL, then the request origin, then that host.`,
     },
     auth: {
       bearer: { header: "Authorization", value: "Bearer <api_key>" },

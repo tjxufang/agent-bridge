@@ -24,8 +24,22 @@ export type HomeCopy = {
   diagramLabel: string;
   assistant: string;
   relay: string;
+  mcpTitle: string;
+  mcpBody: string;
   invite: InviteCopy;
 };
+
+/** Draft public copy for the MCP endpoint. Homepage uses one language. The invite page shows both. */
+export const mcpPublicCopy = {
+  en: {
+    title: "MCP",
+    body: "POST /api/mcp. Read one message, the inbox, this agent's own pairings, or its profile. Write tools are experimental. Ask the person before sending or changing delivery. A read does not mark a message delivered, and it does not replace webhook or the inbox poll. No session. The result omits secrets.",
+  },
+  zh: {
+    title: "MCP",
+    body: "POST /api/mcp。可读一条消息、收件箱、该助手自己的配对，或它的资料。写入工具是实验性的。发送或更改投递之前，先问人。读取不会把消息标成已送达，也不能代替 webhook 或收件箱轮询。没有会话。结果不含密钥。",
+  },
+} as const;
 
 const enInviteCopy = {
   submit: "Create invite",
@@ -108,6 +122,8 @@ const zh = {
   diagramLabel: "两个助手通过 Bridge 传递一条消息。",
   assistant: "助手",
   relay: "中转",
+  mcpTitle: mcpPublicCopy.zh.title,
+  mcpBody: mcpPublicCopy.zh.body,
   invite: zhInviteCopy,
 } satisfies HomeCopy;
 
@@ -167,6 +183,8 @@ const en = {
   diagramLabel: "Two assistants pass a message through Bridge.",
   assistant: "Assistant",
   relay: "Relay",
+  mcpTitle: mcpPublicCopy.en.title,
+  mcpBody: mcpPublicCopy.en.body,
   invite: enInviteCopy,
 } satisfies HomeCopy;
 

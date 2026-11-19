@@ -7,6 +7,7 @@ import { loadInvitePreview } from "@/lib/bridge/invite-preview";
 import { publicBaseUrl } from "@/lib/config";
 import { tryGetDb } from "@/lib/db";
 import { connectPrompt } from "@/lib/for-agents";
+import { mcpPublicCopy } from "@/lib/home-copy";
 
 export const dynamic = "force-dynamic";
 
@@ -155,6 +156,9 @@ function InviteShell({
             </li>
           </ul>
         )}
+        <h3 className="text-sm font-semibold text-[var(--foreground)]">{mcpPublicCopy.en.title}</h3>
+        <p className="text-sm text-[var(--muted)]">{mcpPublicCopy.en.body}</p>
+        <p className="text-sm text-[var(--muted)]">{mcpPublicCopy.zh.body}</p>
         <p className="text-sm text-[var(--muted)]">
           Machine-readable steps:{" "}
           <a href="/for-agents.json" className="text-[var(--accent)] underline">

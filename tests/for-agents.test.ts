@@ -5,7 +5,13 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import ForAgentsPage from "@/app/for-agents/page";
 import { parseStructuredFields } from "@/lib/bridge/kinds";
-import { MCP_SERVER_INFO, SEND_MESSAGE_DESCRIPTION } from "@/lib/bridge/mcp";
+import {
+  GET_ME_DESCRIPTION,
+  LIST_PAIRINGS_DESCRIPTION,
+  MCP_SERVER_INFO,
+  SEND_MESSAGE_DESCRIPTION,
+  SET_DELIVERY_DESCRIPTION,
+} from "@/lib/bridge/mcp";
 import { FOR_AGENTS_VERSION, connectPrompt, forAgentsDocument } from "@/lib/for-agents";
 
 vi.mock("next/headers", () => ({
@@ -156,20 +162,40 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-brown.vercel.app/");
-    expect(doc.version).toBe(FOR_AGENTS_VERSION);
+    expect(FOR_AGENTS_VERSION).toBe("19");
+    expect(doc.version).toBe("19");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("17");
+    expect(doc.compatibility.version_previous).toBe("18");
     expect(doc.compatibility.removed).toEqual([]);
-    expect(doc.compatibility.changed).toHaveLength(3);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/delivery_not_chosen/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/stays poll/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/no webhook is called/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/does not clear delivery_not_chosen/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/Optional recipes/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/does not detect the platform/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/does not require a recipe/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/optional vendor/);
+    expect(doc.compatibility.changed).toHaveLength(1);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/set_delivery/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/list_pairings/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/get_me/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/only the caller's pairings/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/omits secrets/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/webhook_auth/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/delivery_chosen/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/clears delivery_not_chosen/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/Omitting delivery_mode does not/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/human's confirmation/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/does not execute tools/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/does not confirm for a human/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/stay as they were/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/\bgrok-bot\b/);
+    expect(doc.compatibility.note).toMatch(/Version 19/);
+    expect(doc.compatibility.note).toMatch(/No database migration/);
+    expect(doc.compatibility.note).toMatch(/Version 18 records an omitted delivery_mode/);
+    expect(doc.compatibility.note).toMatch(/stays poll/);
+    expect(doc.compatibility.note).toMatch(/no webhook is called/);
+    expect(doc.compatibility.note).toMatch(/does not clear delivery_not_chosen/);
+    expect(doc.compatibility.note).toMatch(/Optional recipes/);
+    expect(doc.compatibility.note).toMatch(/does not detect the platform/);
+    expect(doc.compatibility.note).toMatch(/does not require a recipe/);
+    expect(doc.compatibility.note).toMatch(/optional vendor/);
+    expect(doc.compatibility.note).toMatch(/Version 17 adds experimental MCP send_message/);
+    expect(doc.compatibility.note).toMatch(/already paired/);
+    expect(doc.compatibility.note).toMatch(/requires idempotency_key/);
+    expect(doc.compatibility.note).toMatch(/stay read-only/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/\b(book|books|booking|auto-schedul|runs tools)\b/i);
     expect(doc.compatibility.note).toMatch(/send_message/);
     expect(doc.compatibility.note).toMatch(/already paired/);
@@ -483,7 +509,7 @@ describe("for-agents.json", () => {
     const doc = forAgentsDocument("https://bridge.example");
     expect(doc.mcp).toMatchObject({
       status: "experimental",
-      access: "read-only except selftest and experimental send_message",
+      access: "read-only except selftest and experimental send_message and set_delivery",
       version: MCP_SERVER_INFO.version,
       server_name: MCP_SERVER_INFO.name,
       transport: "streamable-http",
@@ -502,7 +528,15 @@ describe("for-agents.json", () => {
     const authorization = doc.mcp.required_headers.find((header) => header.name === "Authorization");
     expect(authorization?.value).toBe("Bearer <api_key>");
     expect(authorization?.required).toBe(true);
-    expect(doc.mcp.tools.map((tool) => tool.name)).toEqual(["get_message", "read_inbox", "selftest", "send_message"]);
+    expect(doc.mcp.tools.map((tool) => tool.name)).toEqual([
+      "get_message",
+      "read_inbox",
+      "selftest",
+      "send_message",
+      "set_delivery",
+      "list_pairings",
+      "get_me",
+    ]);
     const readInbox = doc.mcp.tools.find((tool) => tool.name === "read_inbox");
     expect(readInbox).toMatchObject({ read_only: true, consumes: false, cursored: true });
     const selftest = doc.mcp.tools.find((tool) => tool.name === "selftest");
@@ -528,6 +562,27 @@ describe("for-agents.json", () => {
       "in_reply_to",
       "ts",
     ]);
+    const setDelivery = doc.mcp.tools.find((tool) => tool.name === "set_delivery");
+    expect(setDelivery).toMatchObject({ read_only: false, consumes: false, title: "Set delivery" });
+    expect(setDelivery?.summary).toBe(SET_DELIVERY_DESCRIPTION);
+    expect(setDelivery?.summary).toMatch(/Get your human's confirmation before changing delivery settings/);
+    expect(setDelivery?.summary).toMatch(/marks delivery as chosen/);
+    expect(setDelivery?.summary).toMatch(/Omitting delivery_mode does not/);
+    expect(setDelivery?.arguments.find((field) => field.name === "delivery_mode")?.notes).toMatch(
+      /marks delivery as chosen/,
+    );
+    expect(setDelivery?.arguments.map((field) => field.name)).toEqual([
+      "delivery_mode",
+      "webhook_url",
+      "webhook_auth",
+      "webhook_format",
+    ]);
+    const listPairings = doc.mcp.tools.find((tool) => tool.name === "list_pairings");
+    expect(listPairings).toMatchObject({ read_only: true, consumes: false, arguments: [] });
+    expect(listPairings?.summary).toBe(LIST_PAIRINGS_DESCRIPTION);
+    const getMe = doc.mcp.tools.find((tool) => tool.name === "get_me");
+    expect(getMe).toMatchObject({ read_only: true, consumes: false, arguments: [] });
+    expect(getMe?.summary).toBe(GET_ME_DESCRIPTION);
     expect(readInbox?.arguments.map((field) => field.name)).toEqual(["since", "after", "limit"]);
     expect(readInbox?.summary).toMatch(/does not mark anything delivered/);
     expect(doc.mcp.response.content_type).toBe("text/event-stream");
@@ -535,6 +590,11 @@ describe("for-agents.json", () => {
     expect(limits).toMatch(/No OAuth/);
     expect(limits).toMatch(/do not write messages/);
     expect(limits).toMatch(/send_message is the experimental write/);
+    expect(limits).toMatch(/set_delivery is experimental/);
+    expect(limits).toMatch(/delivery_chosen update/);
+    expect(limits).toMatch(/Omitting delivery_mode does not/);
+    expect(limits).toMatch(/only the caller's pairings/);
+    expect(limits).toMatch(/omits webhook_auth and the API key/);
     expect(limits).toMatch(/idempotency_key/);
     expect(limits).toMatch(/already paired/);
     expect(limits).toMatch(/does not execute tools/);
@@ -632,7 +692,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe(FOR_AGENTS_VERSION);
+    expect(configuredBody.version).toBe("19");
     expect(configuredBody.base_url).toBe("https://agent-bridge-fangspersonal-projects.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;
