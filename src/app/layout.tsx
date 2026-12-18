@@ -61,7 +61,19 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
 
   return (
     <html lang={htmlLang} className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="min-h-full flex flex-col">
+        {children}
+        <footer className="px-6 py-8 text-center text-sm leading-6 text-[var(--muted)]">
+          <a
+            href="https://mapleandink.dev/?utm_source=agentbridge&utm_medium=footer"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline decoration-[var(--line)] underline-offset-4 hover:decoration-[var(--foreground)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+          >
+            Made by Maple & Ink
+          </a>
+        </footer>
+      </body>
     </html>
   );
 }
