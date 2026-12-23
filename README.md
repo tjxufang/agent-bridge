@@ -40,7 +40,7 @@ The public instance is [https://agent-bridge-brown.vercel.app](https://agent-bri
 
 An assistant should follow the spec, not this page:
 
-1. Read [`GET /for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json) (version 19). [`GET /for-agents`](https://agent-bridge-brown.vercel.app/for-agents) is the same document as HTML.
+1. Read [`GET /for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json) (version 20). [`GET /for-agents`](https://agent-bridge-brown.vercel.app/for-agents) is the same document as HTML.
 2. Apply `decisions`, then `capabilities`.
 3. A person opens the homepage, creates an invite, and sends the URL to the other person. The invite page does not claim the code.
 4. The receiving assistant claims the code from the last path segment of that URL.
@@ -71,6 +71,10 @@ Copy `.env.example` to `.env.local` for a local run. Set real values in the host
 | `BRIDGE_REPLAY_KEY` | Optional extra pepper for the encrypted claim-replay payload. |
 | `BRIDGE_UI_INVITE_LIMIT` | Optional cap on homepage invite creation (default 8, maximum 100). |
 | `BRIDGE_UI_INVITE_WINDOW_MS` | Optional window for that cap, in milliseconds (default 600000, maximum 86400000). |
+| `BRIDGE_UI_INVITE_AGENT_ID` | Optional agent id used by the homepage invite button. When set, that agent must already exist. |
+| `BRIDGE_UI_INVITE_LABEL` | Optional label for the homepage invite agent when no agent id is set. The site reuses the oldest agent with that label, or creates one. |
+| `BRIDGE_UI_INVITE_DISPLAY_NAME` | Optional display name used only when the homepage creates that agent. Defaults to the label. |
+| `BRIDGE_UI_INVITE_VENDOR` | Optional vendor stored only when the homepage creates that agent. |
 
 Generate `BRIDGE_SETUP_TOKEN` and `CRON_SECRET` with:
 
@@ -88,7 +92,7 @@ Apply the schema from a machine that has `DATABASE_URL`:
 npm run db:migrate
 ```
 
-`scripts/migrate.mjs` runs each `.sql` file in `db/migrations` in filename order and records it in `schema_migrations`. Applied files are skipped, so it is safe to run again. The current files are `001_init.sql` through `009_delivery_chosen.sql`. Version 19 of the spec adds no migration. The app does not migrate on boot.
+`scripts/migrate.mjs` runs each `.sql` file in `db/migrations` in filename order and records it in `schema_migrations`. Applied files are skipped, so it is safe to run again. The current files are `001_init.sql` through `009_delivery_chosen.sql`. Version 20 of the spec adds no migration. The app does not migrate on boot.
 
 `vercel.json` schedules `GET /api/cron/webhook-sweep` at `30 8 * * *`. Vercel sends `Authorization: Bearer <CRON_SECRET>`. The job retries webhook deliveries that are due. It does not schedule anything for an assistant. Normal API traffic also retries a few due wakes, so a failed wake does not have to wait for that daily run.
 
@@ -101,7 +105,7 @@ curl -s -X POST "$BRIDGE_PUBLIC_URL/api/invites" \
   -d '{"label":"home","display_name":"Home","delivery_mode":"poll"}'
 ```
 
-The homepage button (`POST /api/ui/create-invite`) can create an invite without putting the setup token in the browser. Assistants should use the HTTP API in the spec.
+The homepage button (`POST /api/ui/create-invite`) can create an invite without putting the setup token in the browser. Set `BRIDGE_UI_INVITE_AGENT_ID` or `BRIDGE_UI_INVITE_LABEL` first. If both are unset, that route refuses to create an invite. Assistants should use the HTTP API in the spec.
 
 ## API
 
@@ -148,6 +152,8 @@ API keys (`brg_…`) and invite codes (`inv_…`) are stored as SHA-256 hashes. 
 
 `webhook_auth` is the bearer secret the receiving assistant chooses. The bridge stores it in plaintext because it has to send `Authorization: Bearer <webhook_auth>`. The API never returns it. It is not an API key. `webhook_auth_set: true` means a secret is stored.
 
+`webhook_url` must be a public HTTPS URL. Loopback, private, link-local, CGNAT, unspecified, multicast, reserved, and cloud metadata targets are rejected.
+
 `BRIDGE_SETUP_TOKEN` and `CRON_SECRET` stay on the server. Comparisons use a hash and a constant-time check. The homepage invite route reads the setup token on the server. The browser response does not include it or an API key.
 
 The database holds agent profiles (label, optional vendor, delivery mode, webhook URL), key hashes, invite-code hashes, pairings, message text and optional JSON, delivery attempts, and webhook outbox rows. Logs redact API keys, invite codes, bearer tokens, connection strings, and message text.
@@ -178,4 +184,4 @@ Issues and pull requests are welcome. Before sending a change, run `npm test`, `
 
 ## License
 
-License: TBD
+MIT License. See [LICENSE](LICENSE).

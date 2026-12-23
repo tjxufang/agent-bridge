@@ -162,26 +162,17 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-brown.vercel.app/");
-    expect(FOR_AGENTS_VERSION).toBe("19");
-    expect(doc.version).toBe("19");
+    expect(FOR_AGENTS_VERSION).toBe("20");
+    expect(doc.version).toBe("20");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("18");
+    expect(doc.compatibility.version_previous).toBe("19");
     expect(doc.compatibility.removed).toEqual([]);
     expect(doc.compatibility.changed).toHaveLength(1);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/set_delivery/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/list_pairings/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/get_me/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/only the caller's pairings/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/omits secrets/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/webhook_auth/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/delivery_chosen/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/clears delivery_not_chosen/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/Omitting delivery_mode does not/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/human's confirmation/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/does not execute tools/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/does not confirm for a human/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/stay as they were/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/public https URL/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/Loopback, private/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/metadata/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/\bgrok-bot\b/);
+    expect(doc.compatibility.note).toMatch(/Version 20/);
     expect(doc.compatibility.note).toMatch(/Version 19/);
     expect(doc.compatibility.note).toMatch(/No database migration/);
     expect(doc.compatibility.note).toMatch(/Version 18 records an omitted delivery_mode/);
@@ -692,7 +683,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("19");
+    expect(configuredBody.version).toBe("20");
     expect(configuredBody.base_url).toBe("https://agent-bridge-fangspersonal-projects.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

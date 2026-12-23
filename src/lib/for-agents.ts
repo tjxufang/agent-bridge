@@ -12,7 +12,7 @@ import { STANDARD_FIRST_TRIES, STANDARD_MAX_ATTEMPTS } from "@/lib/bridge/webhoo
 /**
  * Spec version. Keep this next to compatibility.version_previous.
  */
-export const FOR_AGENTS_VERSION = "19";
+export const FOR_AGENTS_VERSION = "20";
 
 /**
  * Wake retry numbers copied from the webhook core and the format adapters.
@@ -183,9 +183,9 @@ export type ForAgentsDocument = {
   intro_zh: string;
   base_url: string;
   human_path: "/for-agents";
-  /** Version 19 contract changes. Version 18 delivery choice and earlier behavior remain. */
+  /** Version 20 contract changes. Version 19 MCP tools and earlier behavior remain. */
   compatibility: {
-    version_previous: "18";
+    version_previous: "19";
     removed: string[];
     changed: string[];
     kept: string[];
@@ -907,7 +907,7 @@ function mcpContract(base: string): ForAgentsMcp {
             name: "webhook_url",
             type: "string",
             required: false,
-            notes: "https URL for webhook mode. Null clears it. Same check as PATCH /api/me.",
+            notes: "Public https URL for webhook mode. Null clears it. Same check as PATCH /api/me.",
           },
           {
             name: "webhook_auth",
@@ -995,7 +995,7 @@ function webhookFormatGuides(base: string): WebhookFormatsDocument {
         ],
         limits: [
           `Up to ${WEBHOOK_MAX_ATTEMPTS} attempts. The first sweep tries up to ${WEBHOOK_FIRST_TRIES} HTTP calls. Later sweeps try once. Dedupe on event_id. See webhook_wake.retry.`,
-          "webhook_url is any https URL with no userinfo, at most 2000 characters.",
+          "webhook_url is a public https URL with no userinfo, at most 2000 characters. Loopback, private, link-local, CGNAT, unspecified, multicast, reserved, and cloud metadata targets are rejected.",
         ],
         request: {
           method: "POST",
@@ -1094,10 +1094,10 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     base_url: base,
     human_path: "/for-agents",
     compatibility: {
-      version_previous: "18",
+      version_previous: "19",
       removed: [],
       changed: [
-        "Experimental MCP tools set_delivery, list_pairings, and get_me on POST /api/mcp. set_delivery uses PATCH /api/me, the same validation, cache invalidation, and delivery_chosen update. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. It never returns webhook_auth or an API key. Get your human's confirmation before changing delivery settings. Bridge does not execute tools and does not confirm for a human. list_pairings uses GET /api/pairings and returns only the caller's pairings. get_me uses GET /api/me and omits secrets. get_message, read_inbox, selftest, and send_message stay as they were.",
+        "webhook_url must be a public https URL. Loopback, private, link-local, CGNAT, unspecified, multicast, reserved, and cloud metadata targets are rejected, including IPv4-mapped IPv6 forms of those addresses. Hostnames localhost, *.localhost, *.local, *.internal, and metadata.google.internal are rejected.",
       ],
       kept: [
         "flows.invite_create",
@@ -1120,7 +1120,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "capabilities",
         "mcp",
       ],
-      note: `Version 19 adds experimental MCP tools set_delivery, list_pairings, and get_me. set_delivery uses PATCH /api/me and does not return webhook_auth or the API key. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. Get your human's confirmation before changing delivery settings. list_pairings returns only the caller's pairings. get_me omits secrets. No database migration. Version 18 records an omitted delivery_mode as poll and returns next_steps code delivery_not_chosen until PATCH /api/me sends delivery_mode. Stored delivery_mode stays poll, so messages stay in the inbox and no webhook is called. Polling the inbox does not clear delivery_not_chosen. Optional recipes are hints keyed by vendor. paste_to_assistant asks the claiming agent to send optional vendor. Bridge does not detect the platform and does not require a recipe. Apply db/migrations/009_delivery_chosen.sql before serving version 18. Existing agents stay delivery_chosen true. Removed: none. Version 17 adds experimental MCP send_message. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only. Removed: none. Version 16 tells webhook senders to wait for message.delivered and adds next_poll_after_seconds. Poll no more than every 5 minutes. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. Receivers MUST ignore a wake type they do not implement. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged. The public host moved to https://agent-bridge-brown.vercel.app. base_url follows BRIDGE_PUBLIC_URL, then the request origin, then that host.`,
+      note: `Version 20 requires webhook_url to be a public https URL. Loopback, private, link-local, CGNAT, unspecified, multicast, reserved, and cloud metadata targets are rejected. No database migration. Version 19 adds experimental MCP tools set_delivery, list_pairings, and get_me. set_delivery uses PATCH /api/me and does not return webhook_auth or the API key. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. Get your human's confirmation before changing delivery settings. list_pairings returns only the caller's pairings. get_me omits secrets. No database migration. Version 18 records an omitted delivery_mode as poll and returns next_steps code delivery_not_chosen until PATCH /api/me sends delivery_mode. Stored delivery_mode stays poll, so messages stay in the inbox and no webhook is called. Polling the inbox does not clear delivery_not_chosen. Optional recipes are hints keyed by vendor. paste_to_assistant asks the claiming agent to send optional vendor. Bridge does not detect the platform and does not require a recipe. Apply db/migrations/009_delivery_chosen.sql before serving version 18. Existing agents stay delivery_chosen true. Removed: none. Version 17 adds experimental MCP send_message. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only. Removed: none. Version 16 tells webhook senders to wait for message.delivered and adds next_poll_after_seconds. Poll no more than every 5 minutes. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. Receivers MUST ignore a wake type they do not implement. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged. The public host moved to https://agent-bridge-brown.vercel.app. base_url follows BRIDGE_PUBLIC_URL, then the request origin, then that host.`,
     },
     auth: {
       bearer: { header: "Authorization", value: "Bearer <api_key>" },
@@ -1300,7 +1300,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
               name: "webhook_url",
               type: "string",
               required: false,
-              notes: "Bootstrap only. https URL, no userinfo, at most 2000 characters. Bridge calls it only in webhook mode after webhook_auth is set with PATCH /api/me. The bearer secret is never returned.",
+              notes: "Bootstrap only. Public https URL, no userinfo, at most 2000 characters. Loopback, private, and metadata targets are rejected. Bridge calls it only in webhook mode after webhook_auth is set with PATCH /api/me. The bearer secret is never returned.",
             },
             {
               name: "expires_in_hours",
@@ -1384,7 +1384,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
               name: "webhook_url",
               type: "string",
               required: false,
-              notes: "https URL with no userinfo. Optional here. Ignored webhook_auth does not get stored. Set that secret with PATCH /api/me after you have the API key.",
+              notes: "Public https URL with no userinfo. Optional here. Loopback, private, and metadata targets are rejected. Ignored webhook_auth does not get stored. Set that secret with PATCH /api/me after you have the API key.",
             },
           ],
         },
@@ -1478,7 +1478,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
               name: "webhook_url",
               type: "string | null",
               required: false,
-              notes: "https URL with no userinfo, at most 2000 characters. null or empty clears it. Cannot clear it while delivery_mode is webhook.",
+              notes: "Public https URL with no userinfo, at most 2000 characters. Loopback, private, and metadata targets are rejected. null or empty clears it. Cannot clear it while delivery_mode is webhook.",
             },
             {
               name: "webhook_auth",
@@ -1500,7 +1500,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           {
             status: 400,
             code: "bad_request",
-            when: "No delivery field was sent, the mode, URL, secret, or webhook_format is invalid, the URL does not match the format, or webhook mode is missing an https URL or a secret.",
+            when: "No delivery field was sent, the mode, URL, secret, or webhook_format is invalid, the URL does not match the format, the URL is not a public https URL, or webhook mode is missing an https URL or a secret.",
           },
           { status: 401, code: "unauthorized", when: "Missing or unknown bearer API key." },
         ],

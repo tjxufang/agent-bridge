@@ -30,7 +30,7 @@ export type WebhookDelivery = {
   body: string;
 };
 
-export type WebhookUrlErrorCode = "invalid" | "credentials" | "https" | "pattern";
+export type WebhookUrlErrorCode = "invalid" | "credentials" | "https" | "pattern" | "blocked";
 
 export type WebhookUrlResult =
   | { ok: true; url: string }
