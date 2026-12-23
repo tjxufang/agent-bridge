@@ -64,14 +64,27 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       <body className="min-h-full flex flex-col">
         {children}
         <footer className="px-6 py-8 text-center text-sm leading-6 text-[var(--muted)]">
-          <a
-            href="https://mapleandink.dev/?utm_source=agentbridge&utm_medium=footer"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline decoration-[var(--line)] underline-offset-4 hover:decoration-[var(--foreground)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-          >
-            Made by Maple & Ink
-          </a>
+          <p className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2">
+            <a
+              href="https://mapleandink.dev/?utm_source=agentbridge&utm_medium=footer"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline decoration-[var(--line)] underline-offset-4 hover:decoration-[var(--foreground)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            >
+              Made by Maple & Ink
+            </a>
+            <span aria-hidden="true" className="text-[var(--line)]">
+              ·
+            </span>
+            <a
+              href="https://github.com/tjxufang/agent-bridge"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline decoration-[var(--line)] underline-offset-4 hover:decoration-[var(--foreground)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            >
+              GitHub
+            </a>
+          </p>
         </footer>
       </body>
     </html>

@@ -2,10 +2,11 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { BrandMark } from "@/components/brand-mark";
 import { BridgeDiagram } from "@/components/bridge-diagram";
+import { CopyPrompt } from "@/components/copy-prompt";
 import { CreateInvite } from "@/components/create-invite";
 import { LangToggle } from "@/components/lang-toggle";
 import { REPLY_EXAMPLE, TIME_PROPOSAL_EXAMPLE } from "@/lib/for-agents";
-import { homeCopy } from "@/lib/home-copy";
+import { assistantPrompt, homeCopy } from "@/lib/home-copy";
 import type { Lang } from "@/lib/locale";
 
 const linkClass =
@@ -16,9 +17,10 @@ const EXAMPLES = {
   reply: REPLY_EXAMPLE.text,
 } as const;
 
-export function HomePage({ lang }: { lang: Lang }) {
+export function HomePage({ lang, origin }: { lang: Lang; origin: string }) {
   const copy = homeCopy[lang];
   const htmlLang = lang === "zh" ? "zh-Hans" : "en";
+  const prompt = assistantPrompt(origin, lang);
 
   return (
     <main
@@ -61,6 +63,21 @@ export function HomePage({ lang }: { lang: Lang }) {
           label={copy.diagramLabel}
           assistant={copy.assistant}
           relay={copy.relay}
+        />
+      </section>
+
+      <section aria-labelledby="assistant-prompt" className="mt-16 flex flex-col gap-6 sm:mt-20">
+        <div className="flex max-w-2xl flex-col gap-3">
+          <h2 id="assistant-prompt" className="text-2xl font-medium tracking-tight text-balance sm:text-3xl">
+            {copy.promptTitle}
+          </h2>
+          <p className="text-base leading-7 text-pretty text-[var(--muted)]">{copy.promptLead}</p>
+        </div>
+        <CopyPrompt
+          prompt={prompt}
+          copyLabel={copy.promptCopy}
+          copiedLabel={copy.promptCopied}
+          fallback={copy.promptCopyFallback}
         />
       </section>
 

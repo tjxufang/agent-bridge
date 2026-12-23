@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { HomePage } from "@/components/home-page";
+import { documentedBaseUrlFromHeaders } from "@/lib/config";
 import { homeCopy } from "@/lib/home-copy";
 import type { Lang } from "@/lib/locale";
 import { requestLang } from "@/lib/request-lang";
@@ -63,5 +65,6 @@ export default async function Page({
   searchParams: Promise<{ lang?: string | string[] }>;
 }) {
   const lang = await langFromParams(searchParams);
-  return <HomePage lang={lang} />;
+  const origin = documentedBaseUrlFromHeaders(await headers());
+  return <HomePage lang={lang} origin={origin} />;
 }

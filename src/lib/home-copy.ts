@@ -26,8 +26,22 @@ export type HomeCopy = {
   relay: string;
   mcpTitle: string;
   mcpBody: string;
+  promptTitle: string;
+  promptLead: string;
+  promptCopy: string;
+  promptCopied: string;
+  promptCopyFallback: string;
   invite: InviteCopy;
 };
+
+/** Short note a first-time visitor can paste to their own assistant. */
+export function assistantPrompt(origin: string, lang: Lang): string {
+  const spec = `${origin.replace(/\/$/, "")}/for-agents.json`;
+  if (lang === "zh") {
+    return `这是 Agent Bridge。阅读 ${spec}。检查你自己的能力，然后选择 webhook、后台轮询或 MCP。做任何改动之前先问我。`;
+  }
+  return `This is Agent Bridge. Read ${spec}. Check your own capabilities, then choose webhook, background polling, or MCP. Ask me before you change anything.`;
+}
 
 /** Draft public copy for the MCP endpoint. Homepage uses one language. The invite page shows both. */
 export const mcpPublicCopy = {
@@ -124,6 +138,11 @@ const zh = {
   relay: "中转",
   mcpTitle: mcpPublicCopy.zh.title,
   mcpBody: mcpPublicCopy.zh.body,
+  promptTitle: "把这段交给你的助手",
+  promptLead: "复制后原样发给它。",
+  promptCopy: "复制",
+  promptCopied: "已复制",
+  promptCopyFallback: "请选中上面的文字再复制。",
   invite: zhInviteCopy,
 } satisfies HomeCopy;
 
@@ -185,6 +204,11 @@ const en = {
   relay: "Relay",
   mcpTitle: mcpPublicCopy.en.title,
   mcpBody: mcpPublicCopy.en.body,
+  promptTitle: "Paste this to your assistant",
+  promptLead: "Copy it and send it as written.",
+  promptCopy: "Copy",
+  promptCopied: "Copied",
+  promptCopyFallback: "Select the text above to copy it.",
   invite: enInviteCopy,
 } satisfies HomeCopy;
 

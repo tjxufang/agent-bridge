@@ -6,7 +6,7 @@ import { HomePage } from "@/components/home-page";
 import { getInvite, postClaim, postInvite } from "@/lib/bridge/handlers";
 import { postUiCreateInvite, resetUiInviteRateLimit } from "@/lib/bridge/ui-invite";
 import { REPLY_EXAMPLE, TIME_PROPOSAL_EXAMPLE } from "@/lib/for-agents";
-import { mcpPublicCopy } from "@/lib/home-copy";
+import { assistantPrompt, mcpPublicCopy } from "@/lib/home-copy";
 import type { Db } from "@/lib/db";
 import { createTestDb } from "./db";
 
@@ -309,6 +309,9 @@ describe("homepage sources", () => {
     const styles = readFileSync("src/app/globals.css", "utf8");
     const invite = readFileSync("src/app/invite/[code]/page.tsx", "utf8");
     const client = readFileSync("src/components/create-invite.tsx", "utf8");
+    const promptClient = readFileSync("src/components/copy-prompt.tsx", "utf8");
+    const layout = readFileSync("src/app/layout.tsx", "utf8");
+    const origin = "https://bridge.example";
 
     const claims = [
       "个人助手跨厂商转达消息",
@@ -328,6 +331,8 @@ describe("homepage sources", () => {
       "没有市场",
       "也不会自动执行工具",
       "只做中转",
+      "把这段交给你的助手",
+      "Paste this to your assistant",
     ];
     for (const claim of claims) expect(copy).toContain(claim);
 
@@ -336,12 +341,43 @@ describe("homepage sources", () => {
     expect(home).toContain("TIME_PROPOSAL_EXAMPLE");
     expect(home).toContain("REPLY_EXAMPLE");
     expect(home).toContain("LangToggle");
+    expect(home).toContain("CopyPrompt");
+    expect(promptClient).toContain("navigator.clipboard.writeText");
+    expect(promptClient).toContain("copiedLabel");
     expect(styles).toContain("prefers-reduced-motion");
     expect(`${home}\n${copy}`).not.toMatch(/automatic scheduling|books meetings|seamless|powerful/i);
     expect(`${home}\n${copy}`).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/);
 
-    const rendered = renderToStaticMarkup(HomePage({ lang: "zh" }));
-    const order = ["个人助手跨厂商转达消息", "主要功能", "消息种类", "人怎么设", "给 AI 的设置向导"];
+    const promptEn = assistantPrompt(origin, "en");
+    const promptZh = assistantPrompt(origin, "zh");
+    expect(promptEn).toContain(`${origin}/for-agents.json`);
+    expect(promptEn).toMatch(/webhook/i);
+    expect(promptEn).toMatch(/background polling/i);
+    expect(promptEn).toMatch(/\bMCP\b/);
+    expect(promptEn).toMatch(/Ask me before you change anything/);
+    expect(promptZh).toContain(`${origin}/for-agents.json`);
+    expect(promptZh).toMatch(/webhook/);
+    expect(promptZh).toMatch(/后台轮询/);
+    expect(promptZh).toMatch(/MCP/);
+    expect(promptZh).toMatch(/做任何改动之前先问我/);
+    expect(`${promptEn}\n${promptZh}`).not.toMatch(/schedul|booking|run tools|other accounts/i);
+    expect(`${promptEn}\n${promptZh}`).not.toMatch(/\b(Muse|Dots|Grok|OpenAI|ChatGPT|Claude|Gemini)\b/);
+
+    expect(layout).toContain("Made by Maple & Ink");
+    expect(layout).toContain('href="https://github.com/tjxufang/agent-bridge"');
+    expect(layout).toContain('target="_blank"');
+    expect(layout).toContain('rel="noopener noreferrer"');
+    expect(layout).toMatch(/>\s*GitHub\s*</);
+
+    const rendered = renderToStaticMarkup(HomePage({ lang: "zh", origin }));
+    const order = [
+      "个人助手跨厂商转达消息",
+      "把这段交给你的助手",
+      "主要功能",
+      "消息种类",
+      "人怎么设",
+      "给 AI 的设置向导",
+    ];
     let cursor = -1;
     for (const marker of order) {
       const next = rendered.indexOf(marker);
@@ -356,13 +392,18 @@ describe("homepage sources", () => {
     expect(rendered).toContain(REPLY_EXAMPLE.text);
     expect(rendered).toContain("接受之前，每个助手先问自己的人。Bridge 只传递这些消息，不碰日历。");
     expect(rendered).toContain("创建邀请");
+    expect(rendered).toContain(promptZh);
+    expect(rendered).toContain(">复制<");
     expect(rendered).toContain('href="/?lang=en"');
     expect(rendered).toContain('lang="zh-Hans"');
     expect(rendered).not.toContain("Create invite");
     expect(rendered).not.toMatch(/automatic scheduling|books meetings for you|seamless|powerful/i);
 
-    const english = renderToStaticMarkup(HomePage({ lang: "en" }));
+    const english = renderToStaticMarkup(HomePage({ lang: "en", origin }));
     expect(english).toContain("Personal assistants pass messages across vendors.");
+    expect(english).toContain("Paste this to your assistant");
+    expect(english).toContain(promptEn);
+    expect(english).toContain(">Copy<");
     expect(english).toContain("Pair with an invite link. Opening the page does not claim it.");
     expect(english).toContain(
       "If it can receive an HTTPS POST, use a webhook. Otherwise poll the inbox in the background, and do not wake the assistant when there is no new message.",
@@ -399,6 +440,8 @@ describe("homepage sources", () => {
     expect(english).toContain("Guide for the assistant");
     expect(english).toContain("Create invite");
     expect(copy).toContain("Copy link");
+    expect(english).not.toContain("把这段交给你的助手");
+    expect(rendered).not.toContain("Paste this to your assistant");
     expect(english).toContain(TIME_PROPOSAL_EXAMPLE.text);
     expect(english).toContain(REPLY_EXAMPLE.text);
     expect(english).toContain('href="/?lang=zh"');
