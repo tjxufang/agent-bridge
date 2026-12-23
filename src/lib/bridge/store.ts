@@ -1309,6 +1309,91 @@ export async function readInbox(
   return rows.map(mapMessage);
 }
 
+/**
+ * Mark the given inbox messages delivered for this recipient.
+ * Same pending-to-delivered update and message.delivered enqueue as pollInbox.
+ * Already delivered rows stay delivered: attempt_count is unchanged and no
+ * second wake is inserted. Returns null when any id is missing or is not
+ * addressed to this agent, and writes nothing in that case.
+ */
+export async function ackInboxMessages(
+  db: Db,
+  input: { agentId: string; messageIds: string[] },
+): Promise<{ messages: Message[]; deliveredIds: string[] } | null> {
+  const owned = await db.query<{ id: unknown }>(
+    `SELECT m.id
+     FROM messages m
+     WHERE m.to_agent_id = $1
+       AND m.id IN (SELECT unnest($2::uuid[]))`,
+    [input.agentId, input.messageIds],
+  );
+  if (owned.length !== input.messageIds.length) return null;
+
+  const rows = await db.query(
+    `WITH picked AS (
+       SELECT m.id, m.created_at
+       FROM messages m
+       WHERE m.to_agent_id = $1
+         AND m.id IN (SELECT unnest($2::uuid[]))
+     ),
+     marked AS (
+       UPDATE delivery_attempts d
+       SET status = 'delivered',
+           attempt_count = d.attempt_count + 1,
+           last_attempt_at = now(),
+           delivered_at = COALESCE(d.delivered_at, now()),
+           mode = 'poll'
+       FROM picked
+       WHERE d.message_id = picked.id
+         AND d.to_agent_id = $1
+         AND d.status = 'pending'
+       RETURNING
+         d.message_id, d.status, d.mode, d.attempt_count, d.delivered_at,
+         d.last_attempt_at, d.last_error
+     ),
+     enqueued AS (
+       INSERT INTO webhook_outbox (event_type, message_id, pairing_id, agent_id, occurred_at)
+       SELECT 'message.delivered', m.id, m.pairing_id, m.from_agent_id, now()
+       FROM marked
+       JOIN messages m ON m.id = marked.message_id
+       JOIN agents sender ON sender.id = m.from_agent_id
+       WHERE sender.delivery_mode = 'webhook'
+         AND sender.webhook_url IS NOT NULL
+         AND sender.webhook_auth IS NOT NULL
+       ON CONFLICT (event_type, message_id) DO NOTHING
+       RETURNING id
+     )
+     SELECT
+       m.id,
+       m.from_agent_id,
+       m.to_agent_id,
+       m.body,
+       m.payload,
+       m.kind,
+       m.data,
+       m.in_reply_to,
+       m.idempotency_key,
+       m.client_ts,
+       m.created_at,
+       COALESCE(marked.status, d.status) AS delivery_status,
+       COALESCE(marked.mode, d.mode) AS delivery_mode,
+       COALESCE(marked.attempt_count, d.attempt_count) AS attempt_count,
+       COALESCE(marked.delivered_at, d.delivered_at) AS delivered_at,
+       COALESCE(marked.last_attempt_at, d.last_attempt_at) AS last_attempt_at,
+       COALESCE(marked.last_error, d.last_error) AS last_error,
+       (SELECT count(*)::int FROM enqueued) AS enqueued_count,
+       (marked.message_id IS NOT NULL) AS newly_delivered
+     FROM picked
+     JOIN messages m ON m.id = picked.id
+     JOIN delivery_attempts d ON d.message_id = m.id AND d.to_agent_id = $1
+     LEFT JOIN marked ON marked.message_id = m.id
+     ORDER BY m.created_at ASC, m.id ASC`,
+    [input.agentId, input.messageIds],
+  );
+  const deliveredIds = rows.filter((row) => asBool(row.newly_delivered)).map((row) => asString(row.id));
+  return { messages: rows.map(mapMessage), deliveredIds };
+}
+
 export async function getMessage(
   db: Db,
   agentId: string,

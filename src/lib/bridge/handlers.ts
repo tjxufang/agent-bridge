@@ -22,6 +22,7 @@ import {
   messageOnPairing,
   pollInbox,
   touchInboxPoll,
+  ackInboxMessages,
   readInbox as readInboxRows,
   sendMessage,
   setPeerNickname,
@@ -860,6 +861,50 @@ export async function getInbox(request: Request, db: Db): Promise<Response> {
   }
   logEvent("inbox.poll", { agent_id: agent.id, count: polled.messages.length, cache: "miss" });
   return json(200, body, inboxPollHeaders());
+}
+
+const ACK_MESSAGES_MAX = 100;
+
+/**
+ * Mark messages addressed to this agent delivered. Same transition and
+ * message.delivered enqueue as GET /api/inbox. Does not record a poll.
+ */
+export async function ackMessagesForAgent(db: Db, agent: Agent, messageIds: unknown): Promise<Response> {
+  if (!Array.isArray(messageIds)) {
+    return jsonError(400, "bad_request", "message_ids must be an array of message ids");
+  }
+  if (messageIds.length < 1) {
+    return jsonError(400, "bad_request", "message_ids must contain at least one message id");
+  }
+  if (messageIds.length > ACK_MESSAGES_MAX) {
+    return jsonError(400, "bad_request", "message_ids must contain at most 100 message ids");
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const value of messageIds) {
+    if (typeof value !== "string" || !UUID_RE.test(value)) {
+      return jsonError(400, "bad_request", "each message id must be a UUID");
+    }
+    const id = value.toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  const acked = await ackInboxMessages(db, { agentId: agent.id, messageIds: ids });
+  if (!acked) return jsonError(404, "not_found", "Message not found");
+  if (acked.deliveredIds.length > 0) {
+    await bumpInboxWatermark(agent.id);
+    await bumpMessageStatuses(acked.deliveredIds, "delivered");
+  }
+  logEvent("inbox.ack", {
+    agent_id: agent.id,
+    count: acked.messages.length,
+    marked: acked.deliveredIds.length,
+  });
+  return json(200, {
+    messages: acked.messages.map(toPublicMessage),
+    newly_delivered: acked.deliveredIds.length,
+  });
 }
 
 /** Same window as getInbox. Does not mark messages delivered. */

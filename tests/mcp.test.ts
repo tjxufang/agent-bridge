@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getInbox, getMe, getPairings, patchMe, postClaim, postInvite, postMessage } from "@/lib/bridge/handlers";
 import {
+  ACK_MESSAGES_DESCRIPTION,
   GET_ME_DESCRIPTION,
   handleMcp,
   LIST_PAIRINGS_DESCRIPTION,
@@ -232,12 +233,19 @@ describe("mcp read tools", () => {
     expect(tools.map((tool) => tool.name)).toEqual([
       "get_message",
       "read_inbox",
+      "ack_messages",
       "selftest",
       "send_message",
       "set_delivery",
       "list_pairings",
       "get_me",
     ]);
+    const ackMessages = tools.find((tool) => tool.name === "ack_messages");
+    expect(ackMessages?.description).toBe(ACK_MESSAGES_DESCRIPTION);
+    expect(String(ackMessages?.description)).toMatch(/Experimental/);
+    expect(String(ackMessages?.description)).toMatch(/read_inbox stays read-only/);
+    expect((ackMessages?.annotations as Json).readOnlyHint).toBe(false);
+    expect((ackMessages?.annotations as Json).idempotentHint).toBe(true);
     const sendMessage = tools.find((tool) => tool.name === "send_message");
     expect(sendMessage?.description).toBe(SEND_MESSAGE_DESCRIPTION);
     expect(String(sendMessage?.description)).toMatch(/Experimental/);
@@ -368,6 +376,237 @@ describe("mcp read tools", () => {
     const got = JSON.parse(toolText(one.message)) as Json;
     expect(got.message).toMatchObject({ id: messageId, kind: "time_proposal.v1", in_reply_to: null });
     expect(await deliveryOf(messageId)).toEqual([{ status: "pending", attempt_count: 0, mode: "poll" }]);
+  });
+});
+
+describe("mcp ack_messages", () => {
+  async function outboxOf(messageId: string) {
+    return db.query<{ event_type: string }>(
+      `SELECT event_type FROM webhook_outbox WHERE message_id = $1 ORDER BY created_at ASC, id ASC`,
+      [messageId],
+    );
+  }
+
+  it("marks owned messages delivered, stays idempotent, and leaves read_inbox read-only", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const fang = await bootstrap();
+    const muse = await claim(fang.code, "muse");
+    const hooked = await patchMe(
+      request("/api/me", {
+        method: "PATCH",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({
+          delivery_mode: "webhook",
+          webhook_url: "https://receiver.example/hook",
+          webhook_auth: "test-hook-secret",
+        }),
+      }),
+      db,
+    );
+    expect(hooked.status).toBe(200);
+
+    const sent = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({
+          from: fang.agentId,
+          to: muse.agentId,
+          text: "dinner at 7",
+          idempotency_key: "ack-1",
+        }),
+      }),
+      db,
+    );
+    expect(sent.status).toBe(201);
+    const messageId = String(((await bodyOf(sent)).message as Json).id);
+    expect(await deliveryOf(messageId)).toEqual([{ status: "pending", attempt_count: 0, mode: "poll" }]);
+
+    const unread = await mcpPost(muse.apiKey, "tools/call", { name: "read_inbox", arguments: {} });
+    const unreadBody = JSON.parse(toolText(unread.message)) as Json;
+    expect(unreadBody.consumes).toBe(false);
+    expect((unreadBody.messages as Json[])[0].id).toBe(messageId);
+    expect(((unreadBody.messages as Json[])[0].delivery as Json).status).toBe("pending");
+    expect(await deliveryOf(messageId)).toEqual([{ status: "pending", attempt_count: 0, mode: "poll" }]);
+    expect(await outboxOf(messageId)).toEqual([]);
+
+    const acked = await mcpPost(muse.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: { message_ids: [messageId] },
+    });
+    expect(acked.response.status).toBe(200);
+    expect((acked.message.result as Json).isError).toBeUndefined();
+    const ackBody = JSON.parse(toolText(acked.message)) as Json;
+    expect(ackBody.newly_delivered).toBe(1);
+    expect((ackBody.messages as Json[])).toHaveLength(1);
+    expect((ackBody.messages as Json[])[0].id).toBe(messageId);
+    expect(((ackBody.messages as Json[])[0].delivery as Json).status).toBe("delivered");
+    expect(((ackBody.messages as Json[])[0].delivery as Json).attempt_count).toBe(1);
+    expect(((ackBody.messages as Json[])[0].delivery as Json).mode).toBe("poll");
+    expect(await deliveryOf(messageId)).toEqual([{ status: "delivered", attempt_count: 1, mode: "poll" }]);
+    expect(await outboxOf(messageId)).toEqual([{ event_type: "message.delivered" }]);
+
+    const replay = await mcpPost(muse.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: { message_ids: [messageId, messageId] },
+    });
+    expect((replay.message.result as Json).isError).toBeUndefined();
+    const replayBody = JSON.parse(toolText(replay.message)) as Json;
+    expect(replayBody.newly_delivered).toBe(0);
+    expect(((replayBody.messages as Json[])[0].delivery as Json).status).toBe("delivered");
+    expect(((replayBody.messages as Json[])[0].delivery as Json).attempt_count).toBe(1);
+    expect(await deliveryOf(messageId)).toEqual([{ status: "delivered", attempt_count: 1, mode: "poll" }]);
+    expect(await outboxOf(messageId)).toEqual([{ event_type: "message.delivered" }]);
+
+    const after = await mcpPost(muse.apiKey, "tools/call", {
+      name: "read_inbox",
+      arguments: { since: "1970-01-01T00:00:00.000Z" },
+    });
+    const afterBody = JSON.parse(toolText(after.message)) as Json;
+    expect(afterBody.consumes).toBe(false);
+    expect(((afterBody.messages as Json[])[0].delivery as Json).status).toBe("delivered");
+    expect(((afterBody.messages as Json[])[0].delivery as Json).attempt_count).toBe(1);
+
+    const logged = logs.join("\n");
+    expect(logged).not.toContain(fang.apiKey);
+    expect(logged).not.toContain(muse.apiKey);
+    expect(logged).not.toContain("dinner at 7");
+    expect(logged).not.toContain("test-hook-secret");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it("rejects a non-recipient, a sender, a mixed batch, and invalid input without mutating", async () => {
+    const fang = await bootstrap();
+    const muse = await claim(fang.code, "muse");
+    const secondInvite = await postInvite(
+      request("/api/invites", {
+        method: "POST",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({}),
+      }),
+      db,
+    );
+    expect(secondInvite.status).toBe(201);
+    const stranger = await claim(String(((await bodyOf(secondInvite)).invite as Json).code), "stranger");
+
+    const toMuse = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({
+          from: fang.agentId,
+          to: muse.agentId,
+          text: "for muse",
+          idempotency_key: "ack-own-1",
+        }),
+      }),
+      db,
+    );
+    expect(toMuse.status).toBe(201);
+    const museMessageId = String(((await bodyOf(toMuse)).message as Json).id);
+
+    const toStranger = await postMessage(
+      request("/api/messages", {
+        method: "POST",
+        headers: auth(fang.apiKey),
+        body: JSON.stringify({
+          from: fang.agentId,
+          to: stranger.agentId,
+          text: "for stranger",
+          idempotency_key: "ack-own-2",
+        }),
+      }),
+      db,
+    );
+    expect(toStranger.status).toBe(201);
+    const strangerMessageId = String(((await bodyOf(toStranger)).message as Json).id);
+
+    const asSender = await mcpPost(fang.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: { message_ids: [museMessageId] },
+    });
+    expect((asSender.message.result as Json).isError).toBe(true);
+    expect(JSON.parse(toolText(asSender.message))).toEqual({
+      error: { code: "not_found", message: "Message not found" },
+    });
+    expect(JSON.stringify(asSender.message)).not.toContain("for muse");
+
+    const asStranger = await mcpPost(stranger.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: { message_ids: [museMessageId] },
+    });
+    expect((asStranger.message.result as Json).isError).toBe(true);
+    expect(JSON.parse(toolText(asStranger.message))).toEqual({
+      error: { code: "not_found", message: "Message not found" },
+    });
+    expect(JSON.stringify(asStranger.message)).not.toContain("for muse");
+    expect(JSON.stringify(asStranger.message)).not.toContain(muse.agentId);
+
+    const mixed = await mcpPost(muse.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: { message_ids: [museMessageId, strangerMessageId] },
+    });
+    expect((mixed.message.result as Json).isError).toBe(true);
+    expect(JSON.parse(toolText(mixed.message))).toEqual({
+      error: { code: "not_found", message: "Message not found" },
+    });
+    expect(JSON.stringify(mixed.message)).not.toContain("for stranger");
+
+    const missing = await mcpPost(muse.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: { message_ids: ["00000000-0000-4000-8000-000000000000"] },
+    });
+    expect((missing.message.result as Json).isError).toBe(true);
+    expect(JSON.parse(toolText(missing.message))).toEqual({
+      error: { code: "not_found", message: "Message not found" },
+    });
+
+    const empty = await mcpPost(muse.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: { message_ids: [] },
+    });
+    expect((empty.message.result as Json).isError).toBe(true);
+    expect(JSON.parse(toolText(empty.message))).toEqual({
+      error: { code: "bad_request", message: "message_ids must contain at least one message id" },
+    });
+
+    const notArray = await mcpPost(muse.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: { message_ids: museMessageId },
+    });
+    expect(JSON.stringify(notArray.message)).toMatch(/message_ids/);
+    expect(notArray.message.error ?? (notArray.message.result as Json | undefined)?.isError).toBeTruthy();
+
+    const badId = await mcpPost(muse.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: { message_ids: ["not-a-uuid"] },
+    });
+    expect((badId.message.result as Json).isError).toBe(true);
+    expect(JSON.parse(toolText(badId.message))).toEqual({
+      error: { code: "bad_request", message: "each message id must be a UUID" },
+    });
+
+    const tooMany = await mcpPost(muse.apiKey, "tools/call", {
+      name: "ack_messages",
+      arguments: {
+        message_ids: Array.from({ length: 101 }, (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`),
+      },
+    });
+    expect((tooMany.message.result as Json).isError).toBe(true);
+    expect(JSON.parse(toolText(tooMany.message))).toEqual({
+      error: { code: "bad_request", message: "message_ids must contain at most 100 message ids" },
+    });
+
+    expect(await deliveryOf(museMessageId)).toEqual([{ status: "pending", attempt_count: 0, mode: "poll" }]);
+    expect(await deliveryOf(strangerMessageId)).toEqual([{ status: "pending", attempt_count: 0, mode: "poll" }]);
+
+    const stillUnread = await mcpPost(muse.apiKey, "tools/call", { name: "read_inbox", arguments: {} });
+    const stillBody = JSON.parse(toolText(stillUnread.message)) as Json;
+    expect(stillBody.consumes).toBe(false);
+    expect((stillBody.messages as Json[])).toHaveLength(1);
+    expect(((stillBody.messages as Json[])[0].delivery as Json).status).toBe("pending");
+    expect(await deliveryOf(museMessageId)).toEqual([{ status: "pending", attempt_count: 0, mode: "poll" }]);
   });
 });
 

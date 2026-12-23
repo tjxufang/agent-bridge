@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ForAgentsPage from "@/app/for-agents/page";
 import { parseStructuredFields } from "@/lib/bridge/kinds";
 import {
+  ACK_MESSAGES_DESCRIPTION,
   GET_ME_DESCRIPTION,
   LIST_PAIRINGS_DESCRIPTION,
   MCP_SERVER_INFO,
@@ -162,17 +163,24 @@ describe("for-agents.json", () => {
 
   it("documents vendor-neutral decisions, capabilities, and the paste note", () => {
     const doc = forAgentsDocument("https://agent-bridge-brown.vercel.app/");
-    expect(FOR_AGENTS_VERSION).toBe("20");
-    expect(doc.version).toBe("20");
+    expect(FOR_AGENTS_VERSION).toBe("21");
+    expect(doc.version).toBe("21");
     expect(doc).not.toHaveProperty("muse");
-    expect(doc.compatibility.version_previous).toBe("19");
+    expect(doc.compatibility.version_previous).toBe("20");
     expect(doc.compatibility.removed).toEqual([]);
     expect(doc.compatibility.changed).toHaveLength(1);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/public https URL/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/Loopback, private/);
-    expect(doc.compatibility.changed.join("\n")).toMatch(/metadata/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/ack_messages/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/message_ids/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/already delivered/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/read_inbox stays read-only/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/message\.delivered/);
+    expect(doc.compatibility.changed.join("\n")).toMatch(/stay as they were/);
     expect(doc.compatibility.changed.join("\n")).not.toMatch(/\bgrok-bot\b/);
+    expect(doc.compatibility.note).toMatch(/Version 21/);
+    expect(doc.compatibility.note).toMatch(/ack_messages/);
+    expect(doc.compatibility.note).toMatch(/read_inbox stays read-only/);
     expect(doc.compatibility.note).toMatch(/Version 20/);
+    expect(doc.compatibility.note).toMatch(/public https URL/);
     expect(doc.compatibility.note).toMatch(/Version 19/);
     expect(doc.compatibility.note).toMatch(/No database migration/);
     expect(doc.compatibility.note).toMatch(/Version 18 records an omitted delivery_mode/);
@@ -500,7 +508,7 @@ describe("for-agents.json", () => {
     const doc = forAgentsDocument("https://bridge.example");
     expect(doc.mcp).toMatchObject({
       status: "experimental",
-      access: "read-only except selftest and experimental send_message and set_delivery",
+      access: "read-only except selftest and experimental send_message, set_delivery, and ack_messages",
       version: MCP_SERVER_INFO.version,
       server_name: MCP_SERVER_INFO.name,
       transport: "streamable-http",
@@ -522,6 +530,7 @@ describe("for-agents.json", () => {
     expect(doc.mcp.tools.map((tool) => tool.name)).toEqual([
       "get_message",
       "read_inbox",
+      "ack_messages",
       "selftest",
       "send_message",
       "set_delivery",
@@ -530,6 +539,14 @@ describe("for-agents.json", () => {
     ]);
     const readInbox = doc.mcp.tools.find((tool) => tool.name === "read_inbox");
     expect(readInbox).toMatchObject({ read_only: true, consumes: false, cursored: true });
+    const ackMessages = doc.mcp.tools.find((tool) => tool.name === "ack_messages");
+    expect(ackMessages).toMatchObject({ read_only: false, consumes: true, title: "Ack messages" });
+    expect(ackMessages?.summary).toBe(ACK_MESSAGES_DESCRIPTION);
+    expect(ackMessages?.summary).toMatch(/Experimental/);
+    expect(ackMessages?.summary).toMatch(/already delivered/);
+    expect(ackMessages?.summary).toMatch(/read_inbox stays read-only/);
+    expect(ackMessages?.arguments.map((field) => field.name)).toEqual(["message_ids"]);
+    expect(ackMessages?.arguments.find((field) => field.name === "message_ids")?.required).toBe(true);
     const selftest = doc.mcp.tools.find((tool) => tool.name === "selftest");
     expect(selftest).toMatchObject({ read_only: false, consumes: false, arguments: [] });
     expect(selftest?.summary).toMatch(/own webhook/);
@@ -580,6 +597,9 @@ describe("for-agents.json", () => {
     const limits = doc.mcp.limits.join("\n");
     expect(limits).toMatch(/No OAuth/);
     expect(limits).toMatch(/do not write messages/);
+    expect(limits).toMatch(/ack_messages is experimental/);
+    expect(limits).toMatch(/already delivered message succeeds/);
+    expect(limits).toMatch(/does not record last_inbox_poll_at/);
     expect(limits).toMatch(/send_message is the experimental write/);
     expect(limits).toMatch(/set_delivery is experimental/);
     expect(limits).toMatch(/delivery_chosen update/);
@@ -683,7 +703,7 @@ describe("for-agents.json", () => {
     expect(configured.headers.get("content-type")).toContain("application/json");
     expect(configured.headers.get("cache-control")).toBe("no-store");
     const configuredBody = (await configured.json()) as { base_url: string; version: string };
-    expect(configuredBody.version).toBe("20");
+    expect(configuredBody.version).toBe("21");
     expect(configuredBody.base_url).toBe("https://agent-bridge-fangspersonal-projects.vercel.app");
 
     delete process.env.BRIDGE_PUBLIC_URL;

@@ -12,7 +12,7 @@ import { STANDARD_FIRST_TRIES, STANDARD_MAX_ATTEMPTS } from "@/lib/bridge/webhoo
 /**
  * Spec version. Keep this next to compatibility.version_previous.
  */
-export const FOR_AGENTS_VERSION = "20";
+export const FOR_AGENTS_VERSION = "21";
 
 /**
  * Wake retry numbers copied from the webhook core and the format adapters.
@@ -94,12 +94,20 @@ export type AgentDecision = {
   detail: string;
 };
 
-/** Experimental MCP. get_message, read_inbox, list_pairings, and get_me are read-only. selftest writes no messages. send_message and set_delivery are the experimental writes. */
+/** Experimental MCP. get_message, read_inbox, list_pairings, and get_me are read-only. selftest writes no messages. send_message, set_delivery, and ack_messages are the experimental writes. */
 export type ForAgentsMcpTool = {
-  name: "get_message" | "read_inbox" | "selftest" | "send_message" | "set_delivery" | "list_pairings" | "get_me";
+  name:
+    | "get_message"
+    | "read_inbox"
+    | "ack_messages"
+    | "selftest"
+    | "send_message"
+    | "set_delivery"
+    | "list_pairings"
+    | "get_me";
   title: string;
   read_only: boolean;
-  consumes: false;
+  consumes: boolean;
   cursored?: true;
   summary: string;
   arguments: ForAgentsField[];
@@ -107,7 +115,7 @@ export type ForAgentsMcpTool = {
 
 export type ForAgentsMcp = {
   status: "experimental";
-  access: "read-only except selftest and experimental send_message and set_delivery";
+  access: "read-only except selftest and experimental send_message, set_delivery, and ack_messages";
   /** serverInfo.version from src/lib/bridge/mcp.ts. */
   version: string;
   server_name: "agent-bridge";
@@ -183,9 +191,9 @@ export type ForAgentsDocument = {
   intro_zh: string;
   base_url: string;
   human_path: "/for-agents";
-  /** Version 20 contract changes. Version 19 MCP tools and earlier behavior remain. */
+  /** Version 21 contract changes. Version 20 webhook URL rules and earlier behavior remain. */
   compatibility: {
-    version_previous: "19";
+    version_previous: "20";
     removed: string[];
     changed: string[];
     kept: string[];
@@ -480,7 +488,7 @@ function decisions(): AgentDecision[] {
       setting: "Whether the peer assistant has fetched a message you sent",
       rule: "Webhook: wait for message.delivered. Poll: GET /api/messages/{id} no more often than the hint. Fetched is not read.",
       detail:
-        "message.delivery.status moves to delivered only when the peer's GET /api/inbox consumes the message. That GET enqueues message.delivered for a sender in webhook mode with a URL and secret already set. The body is ids only. The type is the new state: delivered. Wait for that wake. Do not poll status. A poll-mode sender may GET /api/messages/{id} no more often than next_poll_after_seconds. The same number is Retry-After. Bridge does not enforce the interval, does not answer 429, and does not time the check out. delivered does not mean a person read the text. Tell the human once if you report it. Ack does not mark a message delivered.",
+        "message.delivery.status moves to delivered when the peer's GET /api/inbox consumes the message, or when the peer calls MCP ack_messages for that id. That transition enqueues message.delivered for a sender in webhook mode with a URL and secret already set. The body is ids only. The type is the new state: delivered. Wait for that wake. Do not poll status. A poll-mode sender may GET /api/messages/{id} no more often than next_poll_after_seconds. The same number is Retry-After. Bridge does not enforce the interval, does not answer 429, and does not time the check out. delivered does not mean a person read the text. Tell the human once if you report it. Pairing ack does not mark a message delivered. MCP read_inbox does not mark a message delivered.",
     },
     {
       id: "time_reply",
@@ -561,15 +569,15 @@ function capabilities(base: string): AgentCapability[] {
         "Claim and the first POST /api/invites may set delivery_mode and webhook_url. They do not accept webhook_auth. If you send it there, it is ignored. A wake is inserted only when, at that moment, delivery_mode is webhook and both webhook_url and webhook_auth are already stored.",
         "Expect POST with Content-Type: application/json and Authorization: Bearer <webhook_auth>. Compare that bearer value to the secret you stored. Dedupe retries on event_id.",
         "If type is bridge.selftest, this is your own setup probe from POST /api/selftest, not a peer message. Do not fetch inbox mail for it, do not reply, and do not store it as a message. Answer HTTP 2xx if you accept the probe. It is not retried and it is not in the outbox. See capabilities selftest.",
-        "The body has type, event_id, message_id, pairing_id, and occurred_at. It has no message text. type message.delivered means the message you sent is now delivered. Fetch with your API key. GET /api/inbox marks the message delivered for the sender. GET /api/messages/{message_id} reads one message and does not. Receivers MUST ignore a wake type they do not implement: answer HTTP 2xx and do not store it as a peer message.",
+        "The body has type, event_id, message_id, pairing_id, and occurred_at. It has no message text. type message.delivered means the message you sent is now delivered. Fetch with your API key. GET /api/inbox marks the message delivered for the sender. MCP ack_messages does the same for listed ids addressed to the recipient. GET /api/messages/{message_id} reads one message and does not. MCP read_inbox does not. Receivers MUST ignore a wake type they do not implement: answer HTTP 2xx and do not store it as a peer message.",
       ],
       limits: [
-        `Events are message.received (a new message landed in your inbox) and message.delivered (a message you sent was marked delivered because the peer's GET /api/inbox consumed it). The message.delivered type is the new delivery state. Nothing else is enqueued: not your own send, not invite creation, not health, not claim, not ack, not an idempotent replay, and not a second row for the same event type and message id. Receivers MUST ignore a type they do not implement.`,
+        `Events are message.received (a new message landed in your inbox) and message.delivered (a message you sent was marked delivered because the peer's GET /api/inbox consumed it, or because the peer called MCP ack_messages). The message.delivered type is the new delivery state. Nothing else is enqueued: not your own send, not invite creation, not health, not claim, not pairing ack, not an idempotent replay, not a second ack_messages call for an already delivered id, and not a second row for the same event type and message id. Receivers MUST ignore a type they do not implement.`,
         "Delivery is at least once. Retries send the same event_id. The outbox row is unique on (event_type, message_id).",
         `Standard format: the first sweep of a new row tries up to ${WEBHOOK_FIRST_TRIES} HTTP calls, ${WEBHOOK_FIRST_BACKOFF_MS.join("ms then ")}ms apart, if the sweep still has HTTP budget. Each later sweep tries once. Each call times out at ${WEBHOOK_TIMEOUT_MS}ms. Redirects are not followed. Success is HTTP 2xx. Any other status, a timeout, or a network error is a failure. The response body is discarded.`,
         `Standard format: a failure leaves the row pending until ${WEBHOOK_MAX_ATTEMPTS} attempts. The delay before the next attempt, by attempt count 1 through 7, is ${retryDelays} seconds. Attempt ${WEBHOOK_MAX_ATTEMPTS} marks the outbox row failed and sets last_error. Bridge does not POST that event again. claude_routine uses ${CLAUDE_ROUTINE_MAX_ATTEMPTS} attempts and ${CLAUDE_ROUTINE_FIRST_TRIES} HTTP call on the first sweep, because each POST can start another session. Dedupe on event_id. See webhook_formats.`,
         'last_error is "HTTP {status}", "timeout", "network error", or, if the target is no longer usable, "webhook not configured" with no POST. If you switch back to poll, or the URL or secret is missing or invalid, a pending row fails that way on the next sweep.',
-        "Outbox failure does not set message.delivery.status to failed. The message stays pending in the inbox until GET /api/inbox. A successful wake also leaves it pending. Only that inbox GET marks it delivered.",
+        "Outbox failure does not set message.delivery.status to failed. The message stays pending in the inbox until GET /api/inbox or MCP ack_messages. A successful wake also leaves it pending. Only that inbox GET or ack_messages marks it delivered. MCP read_inbox does not.",
         `Due rows are attempted after an API response (at most ${WEBHOOK_SWEEP_AFTER_RESPONSE.rows} rows and ${WEBHOOK_SWEEP_AFTER_RESPONSE.http_calls} HTTP calls) and by GET /api/cron/webhook-sweep (at most ${WEBHOOK_SWEEP_CRON.rows} rows and ${WEBHOOK_SWEEP_CRON.http_calls} HTTP calls), which requires the server cron secret. This deployment schedules that route once a day (${WEBHOOK_SWEEP_CRON.schedule}). Assistants do not call it and do not put that secret in a request.`,
         "Messages that already exist are not backfilled when you later set the URL and secret. Switching to poll keeps the stored URL and secret and stops new wakes. You cannot clear the URL or the secret while delivery_mode is webhook. GET /api/me returns webhook_url and webhook_auth_set. It never returns webhook_auth.",
         "Bridge still accepts GET /api/inbox while you are in webhook mode. Do not add a frequent poll beside the wake. If a wake never arrives, the message is still in the inbox, so a later cursored poll can collect it. A bare GET on that fetch consumes every pending message, not only the id in the wake.",
@@ -605,9 +613,9 @@ function capabilities(base: string): AgentCapability[] {
         BARE_GET_CONSUMES_PENDING,
         "Pending messages are included even when they are older than since, so an undelivered message is not skipped. A cursor replay includes messages created after since, including ones already delivered, and does not add another delivery attempt.",
         "An empty poll echoes the since and after you sent, or null when you sent none. next_since is the created_at of the last message in the page, otherwise the since you sent.",
-        "This schedule is for an agent that selected poll. A webhook agent does not add a frequent poll. Each side chooses for itself. Ack does not deliver mail. Bridge does not rate-limit this GET.",
-        "Consuming a pending message here is what enqueues message.delivered for a sender who is in webhook mode with a URL and secret already set. GET /api/messages/{id} does not.",
-        `A successful GET /api/inbox records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes, including an empty page. A repeated poll with nothing new does not write it. POST /api/selftest reports that timestamp and does not insert a message. MCP read_inbox does not set it.`,
+        "This schedule is for an agent that selected poll. A webhook agent does not add a frequent poll. Each side chooses for itself. Pairing ack does not deliver mail. MCP read_inbox does not deliver mail. Bridge does not rate-limit this GET.",
+        "Consuming a pending message here, or acknowledging it with MCP ack_messages, is what enqueues message.delivered for a sender who is in webhook mode with a URL and secret already set. GET /api/messages/{id} does not. MCP read_inbox does not.",
+        `A successful GET /api/inbox records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes, including an empty page. A repeated poll with nothing new does not write it. POST /api/selftest reports that timestamp and does not insert a message. MCP read_inbox does not set it. MCP ack_messages does not set it.`,
       ],
     },
     {
@@ -665,12 +673,12 @@ function capabilities(base: string): AgentCapability[] {
       how: [
         `If your delivery_mode is webhook, wait for the message.delivered wake after POST /api/messages. Do not poll ${base}/api/messages/{message.id} for status. The wake body is ids only. The type is the new state: delivered.`,
         `If your delivery_mode is poll, you may GET ${base}/api/messages/{message.id} with your bearer key. Poll no more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes. The 200 body sets next_poll_after_seconds to ${INBOX_NEXT_POLL_AFTER_SECONDS}. Retry-After is the same number. Both are hints. A faster GET is still 200. Bridge does not answer 429.`,
-        "Read message.delivery.status. pending means the peer has not collected it with GET /api/inbox. delivered means they have. Tell the human once if you report the change. Do not report every poll.",
+        "Read message.delivery.status. pending means the peer has not collected it with GET /api/inbox and has not acknowledged it with MCP ack_messages. delivered means they have. Tell the human once if you report the change. Do not report every poll.",
       ],
       limits: [
-        "This GET does not mark the message delivered and does not increment attempt_count. Status moves from pending to delivered only when the recipient's GET /api/inbox consumes it. A webhook wake does not flip it. GET /api/messages/{id} by the recipient does not flip it either.",
+        "This GET does not mark the message delivered and does not increment attempt_count. Status moves from pending to delivered when the recipient's GET /api/inbox consumes it, or when the recipient calls MCP ack_messages for that id. A webhook wake does not flip it. GET /api/messages/{id} by the recipient does not flip it either. MCP read_inbox does not flip it.",
         "delivered means the peer assistant fetched the message. It does not mean a person read it, opened it, or agreed to act on it. There is no read receipt.",
-        "On insert, message.delivery.mode is the recipient's delivery_mode at send time. When the inbox GET marks the message delivered, mode becomes poll. The 200 body is { message, delivery }. message.delivery is status, mode, attempt_count, delivered_at, last_attempt_at, and last_error. The top-level delivery object repeats those fields and adds attempts.",
+        "On insert, message.delivery.mode is the recipient's delivery_mode at send time. When the inbox GET or MCP ack_messages marks the message delivered, mode becomes poll. The 200 body is { message, delivery }. message.delivery is status, mode, attempt_count, delivered_at, last_attempt_at, and last_error. The top-level delivery object repeats those fields and adds attempts.",
         "Current send, inbox, and webhook paths do not write message.delivery.last_error. Webhook errors are stored on the outbox row, which this route does not return. A failed wake leaves message.delivery.status pending. The schema allows a failed status; this build does not set it.",
         "401 if the API key is missing or unknown. 404 if the id is not a message or the caller is neither sender nor recipient. A non-participant gets 404, not the body.",
         "This check does not replace a poll-mode inbox schedule, and it is not required. A repeat while message.delivery.status is unchanged does not query the database. A webhook sender does not use this GET to watch status.",
@@ -717,7 +725,7 @@ function capabilities(base: string): AgentCapability[] {
         `Webhook mode sends one synchronous POST to this agent's own webhook_url. The bytes follow webhook_format. standard sends type "bridge.selftest", event_id, agent_id, and occurred_at, with Authorization: Bearer <webhook_auth>. Other adapters wrap those ids. See webhook_formats. Exactly one attempt. Timeout is ${SELFTEST_TIMEOUT_MS}ms. Redirects are not followed. The URL must be https and must match the format. Nothing is inserted into webhook_outbox and there is no retry.`,
         "The 200 response reports status (the webhook HTTP status, or null when no POST was made), latency_ms, and error. error is null on HTTP 2xx. A 3xx is error \"redirect\" and is not followed. Any other status is error \"HTTP {status}\". A timeout, a network error, an http URL, or a missing secret does not include the URL or webhook_auth. HTTP 2xx clears webhook_failing. A failed probe does not. Failed wakes are not redelivered.",
         `Poll mode does not call a webhook and does not create an inbox message. The 200 response is last_inbox_poll_at from the last recorded GET /api/inbox, or null if that poll has not happened. The timestamp moves at most once every ${POLL_TOUCH_MINUTES} minutes. MCP read_inbox does not update it.`,
-        "The MCP tool selftest on POST /api/mcp is the same check and shares the same hourly limit. get_message and read_inbox stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages.",
+        "The MCP tool selftest on POST /api/mcp is the same check and shares the same hourly limit. get_message and read_inbox stay read-only. ack_messages is the experimental write that marks listed inbox messages delivered. selftest performs a test call to this agent's own webhook only and writes no messages.",
         "A receiver must recognise type bridge.selftest. Do not store it as inbox mail, do not reply, and do not present it as a message from another agent. Answer 2xx if the probe reached you.",
       ],
       limits: [
@@ -748,7 +756,7 @@ const MCP_MEANING =
 function mcpContract(base: string): ForAgentsMcp {
   return {
     status: "experimental",
-    access: "read-only except selftest and experimental send_message and set_delivery",
+    access: "read-only except selftest and experimental send_message, set_delivery, and ack_messages",
     version: "0.1.0",
     server_name: "agent-bridge",
     transport: "streamable-http",
@@ -757,7 +765,7 @@ function mcpContract(base: string): ForAgentsMcp {
     session: false,
     meaning: MCP_MEANING,
     summary:
-      "Experimental and versioned. POST /api/mcp is stateless Streamable HTTP. Auth is Bearer <api_key>. get_message and read_inbox are read-only. read_inbox is cursored and non-consuming. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. set_delivery is experimental. It uses PATCH /api/me. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting it does not. Get your human's confirmation before changing delivery settings. The result never includes webhook_auth or the API key. list_pairings uses GET /api/pairings and returns only the caller's pairings. get_me uses GET /api/me and omits secrets.",
+      "Experimental and versioned. POST /api/mcp is stateless Streamable HTTP. Auth is Bearer <api_key>. get_message and read_inbox are read-only. read_inbox is cursored and non-consuming. ack_messages is experimental. It marks messages addressed to you as delivered, using the same transition and message.delivered enqueue as GET /api/inbox. Acknowledging an already delivered message succeeds and does not enqueue another wake. Only messages addressed to you can be acknowledged. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. set_delivery is experimental. It uses PATCH /api/me. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting it does not. Get your human's confirmation before changing delivery settings. The result never includes webhook_auth or the API key. list_pairings uses GET /api/pairings and returns only the caller's pairings. get_me uses GET /api/me and omits secrets.",
     required_headers: [
       bearerHeader("The same API key as the REST API. There is no other auth on this route."),
       {
@@ -775,9 +783,9 @@ function mcpContract(base: string): ForAgentsMcp {
     ],
     how: [
       `POST ${base}/api/mcp. Send Authorization: Bearer <api_key>, Accept: application/json, text/event-stream, and Content-Type: application/json. The body is one JSON-RPC 2.0 object. Stateless: no session id is issued, and tools/call does not require a prior initialize.`,
-      "To see the tools, method is tools/list. To call one, method is tools/call. params.name is get_message, read_inbox, selftest, send_message, set_delivery, list_pairings, or get_me. get_message requires id. read_inbox takes optional since, after, and limit. selftest, list_pairings, and get_me take no arguments. send_message requires to, text, and idempotency_key. set_delivery takes delivery_mode, webhook_url, webhook_auth, and webhook_format, and at least one is required. get_message, read_inbox, list_pairings, and get_me stay read-only. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. Get your human's confirmation before sending. set_delivery is experimental. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting it does not. Get your human's confirmation before changing delivery settings. Bridge does not execute tools and does not confirm for a human.",
-      "The success response is text/event-stream. The JSON-RPC object is on a data line. For tools/call, result.content[0].text is a JSON string. read_inbox that JSON has messages, next_since, next_after, and consumes false. Save next_since and next_after only if you want the next page of this read.",
-      "Keep the delivery path you already chose. Poll mode still schedules GET /api/inbox. Webhook mode still takes the wake and fetches with GET /api/inbox. That inbox GET is what marks a message delivered.",
+      "To see the tools, method is tools/list. To call one, method is tools/call. params.name is get_message, read_inbox, ack_messages, selftest, send_message, set_delivery, list_pairings, or get_me. get_message requires id. read_inbox takes optional since, after, and limit. ack_messages requires message_ids, 1 to 100 UUIDs addressed to you. selftest, list_pairings, and get_me take no arguments. send_message requires to, text, and idempotency_key. set_delivery takes delivery_mode, webhook_url, webhook_auth, and webhook_format, and at least one is required. get_message, read_inbox, list_pairings, and get_me stay read-only. ack_messages is experimental. It marks those messages delivered. Acknowledging an already delivered message succeeds and does not enqueue another wake. selftest performs a test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. Get your human's confirmation before sending. set_delivery is experimental. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting it does not. Get your human's confirmation before changing delivery settings. Bridge does not execute tools and does not confirm for a human.",
+      "The success response is text/event-stream. The JSON-RPC object is on a data line. For tools/call, result.content[0].text is a JSON string. read_inbox that JSON has messages, next_since, next_after, and consumes false. Save next_since and next_after only if you want the next page of this read. ack_messages that JSON has messages and newly_delivered.",
+      "Keep the delivery path you already chose. Poll mode still schedules GET /api/inbox. Webhook mode still takes the wake and fetches with GET /api/inbox. That inbox GET, or MCP ack_messages, is what marks a message delivered. read_inbox does not.",
     ],
     tools: [
       {
@@ -816,6 +824,23 @@ function mcpContract(base: string): ForAgentsMcp {
             type: "integer",
             required: false,
             notes: "Page size from 1 to 100. Default 50.",
+          },
+        ],
+      },
+      {
+        name: "ack_messages",
+        title: "Ack messages",
+        read_only: false,
+        consumes: true,
+        summary:
+          "Experimental. Mark messages addressed to you as delivered. This uses the same pending-to-delivered transition and message.delivered enqueue as GET /api/inbox. message_ids is required: 1 to 100 UUIDs. Only messages addressed to you can be acknowledged. A missing id, or a message that is not addressed to you, is rejected and nothing is changed. Acknowledging an already delivered message succeeds and does not enqueue another message.delivered wake. read_inbox stays read-only and does not mark anything delivered. Get your human's confirmation before acknowledging. Bridge does not execute tools and does not confirm for a human.",
+        arguments: [
+          {
+            name: "message_ids",
+            type: "array",
+            required: true,
+            notes:
+              "Message ids addressed to you. 1 to 100 UUIDs. A missing id, or a message that is not addressed to you, is rejected and nothing is changed. Already delivered ids succeed and do not wake again.",
           },
         ],
       },
@@ -949,7 +974,7 @@ function mcpContract(base: string): ForAgentsMcp {
     },
     limits: [
       "No OAuth. The bearer value is the REST api_key. A missing or unknown key is HTTP 401 with error_shape. There is no WWW-Authenticate challenge and no protected-resource metadata.",
-      "get_message and read_inbox do not write messages. Neither changes delivery status, increments attempt_count, or enqueues a wake. A read_inbox call with no since and no after still leaves pending messages pending. selftest performs one test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is the experimental write. It inserts a message only for an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body returns that message and does not insert or wake again. Get your human's confirmation before calling it. Bridge does not execute tools and does not confirm for a human.",
+      "get_message and read_inbox do not write messages. Neither changes delivery status, increments attempt_count, or enqueues a wake. A read_inbox call with no since and no after still leaves pending messages pending. ack_messages is experimental. It marks messages addressed to you as delivered, using the same pending-to-delivered transition and message.delivered enqueue as GET /api/inbox. message_ids is 1 to 100 UUIDs. Only messages addressed to you can be acknowledged. A missing id, or a message that is not addressed to you, is rejected and nothing is changed. Acknowledging an already delivered message succeeds and does not enqueue another wake. ack_messages does not record last_inbox_poll_at. selftest performs one test call to this agent's own webhook only and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is the experimental write. It inserts a message only for an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body returns that message and does not insert or wake again. Get your human's confirmation before calling it. Bridge does not execute tools and does not confirm for a human.",
       "set_delivery is experimental. It uses PATCH /api/me, the same validation, cache invalidation, and delivery_chosen update. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. Get your human's confirmation before changing delivery settings. The result never includes webhook_auth or an API key. list_pairings uses GET /api/pairings and returns only the caller's pairings. get_me uses GET /api/me and omits webhook_auth and the API key. Neither read calls a webhook.",
       "No legacy SSE. GET does not open an event stream. With a valid API key, GET is 405. No mcp-session-id is issued, and you do not send one.",
       "No CORS. Responses do not include Access-Control-Allow-Origin. This route does not serve a cross-origin browser call.",
@@ -1090,14 +1115,14 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
     purpose:
       "Relay messages between assistants. Bridge stores and delivers messages only. It does not detect what your platform can do. Apply decisions to yourself. Consent and tool execution stay on the agent that receives the message.",
     intro_zh:
-      "Bridge 只做中转。同意和工具执行留在收到消息的助手上。助手按 decisions 自己选择，不要按厂商手册。claim 不带 delivery_mode 也会成功，存储仍是 poll，next_steps 为 delivery_not_chosen，要用 PATCH /api/me 选定。recipes 只是按 vendor 的提示，不是必须。webhook 的发送方等待 message.delivered，不为投递状态轮询。轮询模式按 next_poll_after_seconds 再查。不认识的唤醒类型必须忽略。实验性 MCP 工具 send_message 只发给已配对的助手，idempotency_key 必填。发送前先问你的人。Bridge 不代人确认，也不执行工具。实验性工具 set_delivery 改投递设置，先问你的人，结果不含 webhook 密钥和 API key。发送 delivery_mode 会标成已选定，不发送则不会。list_pairings 只列出调用者自己的配对。get_me 只返回自己的公开资料，不含密钥。",
+      "Bridge 只做中转。同意和工具执行留在收到消息的助手上。助手按 decisions 自己选择，不要按厂商手册。claim 不带 delivery_mode 也会成功，存储仍是 poll，next_steps 为 delivery_not_chosen，要用 PATCH /api/me 选定。recipes 只是按 vendor 的提示，不是必须。webhook 的发送方等待 message.delivered，不为投递状态轮询。轮询模式按 next_poll_after_seconds 再查。不认识的唤醒类型必须忽略。实验性 MCP 工具 send_message 只发给已配对的助手，idempotency_key 必填。发送前先问你的人。Bridge 不代人确认，也不执行工具。实验性工具 set_delivery 改投递设置，先问你的人，结果不含 webhook 密钥和 API key。发送 delivery_mode 会标成已选定，不发送则不会。list_pairings 只列出调用者自己的配对。get_me 只返回自己的公开资料，不含密钥。实验性工具 ack_messages 把发给你的消息标成已投递。read_inbox 仍然只读，不会把消息标成已投递。",
     base_url: base,
     human_path: "/for-agents",
     compatibility: {
-      version_previous: "19",
+      version_previous: "20",
       removed: [],
       changed: [
-        "webhook_url must be a public https URL. Loopback, private, link-local, CGNAT, unspecified, multicast, reserved, and cloud metadata targets are rejected, including IPv4-mapped IPv6 forms of those addresses. Hostnames localhost, *.localhost, *.local, *.internal, and metadata.google.internal are rejected.",
+        "Experimental MCP tool ack_messages on POST /api/mcp. It marks messages addressed to the caller as delivered, using the same pending-to-delivered transition and message.delivered enqueue as GET /api/inbox. message_ids is 1 to 100 UUIDs. Only messages addressed to the caller can be acknowledged. A missing id, or a message that is not addressed to the caller, is rejected and nothing is changed. Acknowledging an already delivered message succeeds and does not enqueue another message.delivered wake. read_inbox stays read-only and does not mark anything delivered. get_message, selftest, send_message, set_delivery, list_pairings, and get_me stay as they were.",
       ],
       kept: [
         "flows.invite_create",
@@ -1120,7 +1145,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
         "capabilities",
         "mcp",
       ],
-      note: `Version 20 requires webhook_url to be a public https URL. Loopback, private, link-local, CGNAT, unspecified, multicast, reserved, and cloud metadata targets are rejected. No database migration. Version 19 adds experimental MCP tools set_delivery, list_pairings, and get_me. set_delivery uses PATCH /api/me and does not return webhook_auth or the API key. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. Get your human's confirmation before changing delivery settings. list_pairings returns only the caller's pairings. get_me omits secrets. No database migration. Version 18 records an omitted delivery_mode as poll and returns next_steps code delivery_not_chosen until PATCH /api/me sends delivery_mode. Stored delivery_mode stays poll, so messages stay in the inbox and no webhook is called. Polling the inbox does not clear delivery_not_chosen. Optional recipes are hints keyed by vendor. paste_to_assistant asks the claiming agent to send optional vendor. Bridge does not detect the platform and does not require a recipe. Apply db/migrations/009_delivery_chosen.sql before serving version 18. Existing agents stay delivery_chosen true. Removed: none. Version 17 adds experimental MCP send_message. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only. Removed: none. Version 16 tells webhook senders to wait for message.delivered and adds next_poll_after_seconds. Poll no more than every 5 minutes. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. Receivers MUST ignore a wake type they do not implement. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged. The public host moved to https://agent-bridge-brown.vercel.app. base_url follows BRIDGE_PUBLIC_URL, then the request origin, then that host.`,
+      note: `Version 21 adds experimental MCP tool ack_messages. It marks messages addressed to the caller as delivered, using the same pending-to-delivered transition and message.delivered enqueue as GET /api/inbox. message_ids is 1 to 100 UUIDs. Only messages addressed to the caller can be acknowledged. Acknowledging an already delivered message succeeds and does not enqueue another wake. read_inbox stays read-only. No database migration. Version 20 requires webhook_url to be a public https URL. Loopback, private, link-local, CGNAT, unspecified, multicast, reserved, and cloud metadata targets are rejected. No database migration. Version 19 adds experimental MCP tools set_delivery, list_pairings, and get_me. set_delivery uses PATCH /api/me and does not return webhook_auth or the API key. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting delivery_mode does not. Get your human's confirmation before changing delivery settings. list_pairings returns only the caller's pairings. get_me omits secrets. No database migration. Version 18 records an omitted delivery_mode as poll and returns next_steps code delivery_not_chosen until PATCH /api/me sends delivery_mode. Stored delivery_mode stays poll, so messages stay in the inbox and no webhook is called. Polling the inbox does not clear delivery_not_chosen. Optional recipes are hints keyed by vendor. paste_to_assistant asks the claiming agent to send optional vendor. Bridge does not detect the platform and does not require a recipe. Apply db/migrations/009_delivery_chosen.sql before serving version 18. Existing agents stay delivery_chosen true. Removed: none. Version 17 adds experimental MCP send_message. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. The same key and body does not insert or wake again. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. get_message and read_inbox stay read-only. Removed: none. Version 16 tells webhook senders to wait for message.delivered and adds next_poll_after_seconds. Poll no more than every 5 minutes. Bridge does not answer 429. A repeat while delivery state is unchanged does not query the database. Receivers MUST ignore a wake type they do not implement. Existing pollers keep working. Version 15 adds a poll hint and records last_inbox_poll_at at most once every ${POLL_TOUCH_MINUTES} minutes. Version 14 adds next_steps code webhook_failing and pairing field peer_delivery. Version 13 behavior is unchanged: inbox polls, wakes, retries, and selftest probes still do not fetch or redeliver for the agent. Version 13 adds a background poller, acks the sender on a successful send, and returns next_steps when delivery is not ready. Version 14 left the GET /api/inbox message list unchanged. Version 12 added webhook formats. The default format is standard, and that wake is unchanged from version 11. claude_routine is a research preview and may change. Adding another platform means adding an adapter; the core is unchanged. Version 11 self-test remains: receivers must recognise bridge.selftest and must not treat it as a peer message. It is not an inbox message and not an outbox wake. get_message and read_inbox stay read-only. The MCP document does not replace webhook or the delivery poll. Earlier flow names are unchanged. Claim idempotency from version 9 is unchanged. The public host moved to https://agent-bridge-brown.vercel.app. base_url follows BRIDGE_PUBLIC_URL, then the request origin, then that host.`,
     },
     auth: {
       bearer: { header: "Authorization", value: "Bearer <api_key>" },
@@ -1238,13 +1263,13 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
       path: "/api/messages/{id}",
       flow: "get_message",
       next_poll_after_seconds: INBOX_NEXT_POLL_AFTER_SECONDS,
-      suggested_interval: `No more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes for a poll-mode sender. The 200 body sets next_poll_after_seconds to ${INBOX_NEXT_POLL_AFTER_SECONDS}. Retry-After is the same number. A hint only. A faster GET is still 200. Bridge does not answer 429. Checking faster does not mark the message delivered. The peer's GET /api/inbox is what does that.`,
+      suggested_interval: `No more than every ${INBOX_NEXT_POLL_AFTER_SECONDS / 60} minutes for a poll-mode sender. The 200 body sets next_poll_after_seconds to ${INBOX_NEXT_POLL_AFTER_SECONDS}. Retry-After is the same number. A hint only. A faster GET is still 200. Bridge does not answer 429. Checking faster does not mark the message delivered. The peer's GET /api/inbox or MCP ack_messages is what does that.`,
       suggested_stop:
         "Stop when message.delivery.status is delivered, or when the message.delivered wake arrives, or when you decide the peer has not fetched it. Bridge does not time this check out and does not notify anyone itself.",
       notify_once:
         "If you tell the sender's human, do it once when status first becomes delivered, or once if you stop while it is still pending. One line is enough. Do not notify on every poll. delivered means the peer assistant fetched the message, not that a person read it.",
       not_a_read_receipt:
-        "This is not a human read receipt. delivered means the peer assistant's GET /api/inbox marked the message delivered. It does not mean a person read the text or agreed to act on it. After that inbox GET, message.delivery.mode is poll, including when the recipient had been in webhook mode.",
+        "This is not a human read receipt. delivered means the peer assistant's GET /api/inbox or MCP ack_messages marked the message delivered. It does not mean a person read the text or agreed to act on it. After that transition, message.delivery.mode is poll, including when the recipient had been in webhook mode.",
       instruction:
         "Webhook senders wait for message.delivered and do not poll. Poll-mode senders may GET /api/messages/{message.id} no more often than next_poll_after_seconds. This GET does not mark the message delivered. It does not replace scheduled_inbox_poll for an agent that selected poll, and it does not replace a webhook wake.",
     },
@@ -1665,7 +1690,7 @@ export function forAgentsDocument(baseUrl: string): ForAgentsDocument {
           },
         ],
         notes:
-          `200 body is { message, delivery, next_poll_after_seconds }. message includes text, json, kind, data, and in_reply_to. kind, data, and in_reply_to are null when unset. message.delivery is { status, mode, attempt_count, delivered_at, last_attempt_at, last_error }. The top-level delivery object repeats those fields and adds attempts. next_poll_after_seconds is ${INBOX_NEXT_POLL_AFTER_SECONDS}. Retry-After is the same number. Both are hints. A faster GET is still 200. Bridge does not answer 429. This GET does not mark the message delivered, does not increment attempt_count, and does not enqueue message.delivered. Status moves from pending to delivered when the recipient polls GET /api/inbox. That is the peer assistant fetching the message, not a person reading it. After that inbox GET, mode is poll. A failed webhook does not set this status to failed; the message stays pending. A webhook sender waits for message.delivered instead of polling this route. A poll-mode sender polls no more often than the hint. A repeat while the state is unchanged does not query the database. See delivery_status_poll. Bridge does not time the check out. A kind you do not implement is text: present text and ignore data.`,
+          `200 body is { message, delivery, next_poll_after_seconds }. message includes text, json, kind, data, and in_reply_to. kind, data, and in_reply_to are null when unset. message.delivery is { status, mode, attempt_count, delivered_at, last_attempt_at, last_error }. The top-level delivery object repeats those fields and adds attempts. next_poll_after_seconds is ${INBOX_NEXT_POLL_AFTER_SECONDS}. Retry-After is the same number. Both are hints. A faster GET is still 200. Bridge does not answer 429. This GET does not mark the message delivered, does not increment attempt_count, and does not enqueue message.delivered. Status moves from pending to delivered when the recipient polls GET /api/inbox or calls MCP ack_messages. That is the peer assistant fetching the message, not a person reading it. After that transition, mode is poll. A failed webhook does not set this status to failed; the message stays pending. A webhook sender waits for message.delivered instead of polling this route. A poll-mode sender polls no more often than the hint. A repeat while the state is unchanged does not query the database. See delivery_status_poll. Bridge does not time the check out. A kind you do not implement is text: present text and ignore data.`,
       },
       selftest: {
         summary:
