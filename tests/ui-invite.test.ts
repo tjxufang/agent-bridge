@@ -22,7 +22,10 @@ let originalLog: typeof console.log;
 beforeEach(async () => {
   process.env.BRIDGE_SETUP_TOKEN = TOKEN;
   process.env.BRIDGE_PUBLIC_URL = "https://bridge.example";
-  delete process.env.BRIDGE_FANG_AGENT_ID;
+  delete process.env.BRIDGE_UI_INVITE_AGENT_ID;
+  process.env.BRIDGE_UI_INVITE_LABEL = "host";
+  delete process.env.BRIDGE_UI_INVITE_DISPLAY_NAME;
+  delete process.env.BRIDGE_UI_INVITE_VENDOR;
   delete process.env.BRIDGE_UI_INVITE_LIMIT;
   delete process.env.BRIDGE_UI_INVITE_WINDOW_MS;
   resetUiInviteRateLimit();
@@ -40,7 +43,10 @@ afterEach(async () => {
   console.log = originalLog;
   delete process.env.BRIDGE_SETUP_TOKEN;
   delete process.env.BRIDGE_PUBLIC_URL;
-  delete process.env.BRIDGE_FANG_AGENT_ID;
+  delete process.env.BRIDGE_UI_INVITE_AGENT_ID;
+  delete process.env.BRIDGE_UI_INVITE_LABEL;
+  delete process.env.BRIDGE_UI_INVITE_DISPLAY_NAME;
+  delete process.env.BRIDGE_UI_INVITE_VENDOR;
   delete process.env.BRIDGE_UI_INVITE_LIMIT;
   delete process.env.BRIDGE_UI_INVITE_WINDOW_MS;
   resetUiInviteRateLimit();
@@ -129,7 +135,7 @@ describe("POST /api/ui/create-invite", () => {
     const agents = await db.query<{ label: string; delivery_mode: string; webhook_url: string | null }>(
       `SELECT label, delivery_mode, webhook_url FROM agents`,
     );
-    expect(agents).toEqual([{ label: "fang", delivery_mode: "poll", webhook_url: null }]);
+    expect(agents).toEqual([{ label: "host", delivery_mode: "poll", webhook_url: null }]);
 
     const code = codeFrom(String(invite.url));
     const preview = await getInvite(db, code);
@@ -166,9 +172,9 @@ describe("POST /api/ui/create-invite", () => {
     assertNoSecrets(JSON.stringify(body));
   });
 
-  it("reuses the oldest fang agent instead of creating another", async () => {
-    const first = await bootstrap("fang");
-    const second = await bootstrap("fang");
+  it("reuses the oldest configured label instead of creating another", async () => {
+    const first = await bootstrap("host");
+    const second = await bootstrap("host");
     await db.query(`UPDATE agents SET created_at = now() - interval '2 hours' WHERE id = $1`, [first.agentId]);
     const before = new Set((await inviteRows()).map((row) => row.id));
 
@@ -184,10 +190,10 @@ describe("POST /api/ui/create-invite", () => {
     expect(Number(agents[0]?.count)).toBe(2);
   });
 
-  it("creates the invite for BRIDGE_FANG_AGENT_ID when that agent exists", async () => {
-    const fang = await bootstrap("fang");
+  it("creates the invite for BRIDGE_UI_INVITE_AGENT_ID when that agent exists", async () => {
+    const host = await bootstrap("host");
     const other = await bootstrap("other");
-    process.env.BRIDGE_FANG_AGENT_ID = other.agentId;
+    process.env.BRIDGE_UI_INVITE_AGENT_ID = other.agentId;
     const before = new Set((await inviteRows()).map((row) => row.id));
 
     const response = await postUiCreateInvite(uiRequest(), db);
@@ -195,8 +201,22 @@ describe("POST /api/ui/create-invite", () => {
     const created = (await inviteRows()).filter((row) => !before.has(row.id));
     expect(created).toHaveLength(1);
     expect(created[0]?.createdBy).toBe(other.agentId);
-    expect(created[0]?.createdBy).not.toBe(fang.agentId);
-    assertNoSecrets(JSON.stringify(await response.clone().json()), [fang.apiKey, other.apiKey]);
+    expect(created[0]?.createdBy).not.toBe(host.agentId);
+    assertNoSecrets(JSON.stringify(await response.clone().json()), [host.apiKey, other.apiKey]);
+  });
+
+  it("does not create a personal default agent when homepage invite config is unset", async () => {
+    delete process.env.BRIDGE_UI_INVITE_LABEL;
+    await bootstrap("fang");
+    const before = (await inviteRows()).length;
+    const response = await postUiCreateInvite(uiRequest(), db);
+    expect(response.status).toBe(503);
+    const raw = await textOf(response);
+    expect(raw).toContain("首页邀请助手");
+    assertNoSecrets(raw);
+    expect((await inviteRows()).length).toBe(before);
+    const agents = await db.query<{ label: string }>(`SELECT label FROM agents`);
+    expect(agents).toEqual([{ label: "fang" }]);
   });
 
   it("is unauthorized when the server token is missing, even if the client sends one", async () => {
@@ -248,13 +268,13 @@ describe("POST /api/ui/create-invite", () => {
     expect((await inviteRows()).length).toBe(before);
   });
 
-  it("rejects a bad fang agent id without echoing it", async () => {
-    process.env.BRIDGE_FANG_AGENT_ID = TOKEN;
+  it("rejects a bad homepage invite agent id without echoing it", async () => {
+    process.env.BRIDGE_UI_INVITE_AGENT_ID = TOKEN;
     const response = await postUiCreateInvite(uiRequest(), db);
     expect(response.status).toBe(400);
     assertNoSecrets(await textOf(response));
 
-    process.env.BRIDGE_FANG_AGENT_ID = "00000000-0000-4000-8000-000000000099";
+    process.env.BRIDGE_UI_INVITE_AGENT_ID = "00000000-0000-4000-8000-000000000099";
     const missing = await postUiCreateInvite(uiRequest(), db);
     expect(missing.status).toBe(404);
     const raw = await textOf(missing);

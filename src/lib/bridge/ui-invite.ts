@@ -11,13 +11,16 @@ import {
   type Agent,
 } from "@/lib/bridge/store";
 
-const FANG_LABEL = "fang";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LABEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const VENDOR_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const DEFAULT_LIMIT = 8;
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000;
 const INVITE_HOURS = 72;
 
 const MISSING_TOKEN = "还不能创建邀请：服务器还没有配置口令。";
+const UNCONFIGURED_AGENT = "还不能创建邀请：服务器还没有配置首页邀请助手。";
+const BAD_INVITE_CONFIG = "服务器上的首页邀请配置无效，暂时不能创建邀请。";
 const RATE_LIMITED = "创建太频繁，请过一会儿再试。";
 const CREATE_FAILED = "创建邀请失败，请稍后再试。";
 
@@ -127,16 +130,41 @@ function rejectBadPeerLabel(body: Record<string, unknown>, token: string | null)
   return null;
 }
 
-function configuredFangAgentId(): string | null | Response {
-  const raw = process.env.BRIDGE_FANG_AGENT_ID?.trim();
+function configuredInviteAgentId(): string | null | Response {
+  const raw = process.env.BRIDGE_UI_INVITE_AGENT_ID?.trim();
   if (!raw) return null;
   if (!UUID_RE.test(raw)) {
-    return jsonError(400, "bad_request", "服务器上的助手编号无效，暂时不能创建邀请。");
+    return jsonError(400, "bad_request", BAD_INVITE_CONFIG);
   }
   return raw;
 }
 
-function bootstrapRequest(request: Request, token: string): Request {
+function configuredInviteLabel(): string | null | Response {
+  const raw = process.env.BRIDGE_UI_INVITE_LABEL?.trim();
+  if (!raw) return null;
+  if (!LABEL_RE.test(raw)) {
+    return jsonError(400, "bad_request", BAD_INVITE_CONFIG);
+  }
+  return raw;
+}
+
+function bootstrapProfile(label: string): { label: string; display_name: string; vendor?: string } | Response {
+  const displayName = process.env.BRIDGE_UI_INVITE_DISPLAY_NAME?.trim() || label;
+  if (displayName.length < 1 || displayName.length > 80 || hasControlChar(displayName)) {
+    return jsonError(400, "bad_request", BAD_INVITE_CONFIG);
+  }
+  const vendor = process.env.BRIDGE_UI_INVITE_VENDOR?.trim();
+  if (vendor && !VENDOR_RE.test(vendor)) {
+    return jsonError(400, "bad_request", BAD_INVITE_CONFIG);
+  }
+  return vendor ? { label, display_name: displayName, vendor } : { label, display_name: displayName };
+}
+
+function bootstrapRequest(
+  request: Request,
+  token: string,
+  profile: { label: string; display_name: string; vendor?: string },
+): Request {
   const headers = new Headers({
     "content-type": "application/json",
     "x-bridge-setup-token": token,
@@ -149,9 +177,7 @@ function bootstrapRequest(request: Request, token: string): Request {
     method: "POST",
     headers,
     body: JSON.stringify({
-      label: FANG_LABEL,
-      display_name: "Fang",
-      vendor: "cursor",
+      ...profile,
       delivery_mode: "poll",
     }),
   });
@@ -171,8 +197,13 @@ async function createForAgent(request: Request, db: Db, agent: Agent, token: str
   return safeInviteResponse(url, created.expiresAt, token);
 }
 
-async function bootstrapFang(request: Request, db: Db, token: string): Promise<Response> {
-  const upstream = await postInvite(bootstrapRequest(request, token), db);
+async function bootstrapInviteAgent(
+  request: Request,
+  db: Db,
+  token: string,
+  profile: { label: string; display_name: string; vendor?: string },
+): Promise<Response> {
+  const upstream = await postInvite(bootstrapRequest(request, token, profile), db);
   if (upstream.status !== 201) {
     return jsonError(500, "internal", CREATE_FAILED);
   }
@@ -207,17 +238,22 @@ export async function postUiCreateInvite(request: Request, db: Db): Promise<Resp
   if (!token) return jsonError(401, "unauthorized", MISSING_TOKEN);
   if (!withinRateLimit(request)) return jsonError(429, "rate_limited", RATE_LIMITED);
 
-  const configured = configuredFangAgentId();
-  if (isResponse(configured)) return configured;
-
-  let agent: Agent | null = null;
-  if (configured) {
-    agent = await findAgentById(db, configured);
+  const configuredId = configuredInviteAgentId();
+  if (isResponse(configuredId)) return configuredId;
+  if (configuredId) {
+    const agent = await findAgentById(db, configuredId);
     if (!agent) return jsonError(404, "not_found", "找不到用来发邀请的助手，请检查服务器配置。");
-  } else {
-    agent = await findOldestAgentByLabel(db, FANG_LABEL);
+    return createForAgent(request, db, agent, token);
   }
 
-  if (agent) return createForAgent(request, db, agent, token);
-  return bootstrapFang(request, db, token);
+  const label = configuredInviteLabel();
+  if (isResponse(label)) return label;
+  if (!label) return jsonError(503, "unavailable", UNCONFIGURED_AGENT);
+
+  const existing = await findOldestAgentByLabel(db, label);
+  if (existing) return createForAgent(request, db, existing, token);
+
+  const profile = bootstrapProfile(label);
+  if (isResponse(profile)) return profile;
+  return bootstrapInviteAgent(request, db, token, profile);
 }

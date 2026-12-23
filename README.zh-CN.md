@@ -40,7 +40,7 @@ Bridge 不会替助手启动轮询，也不会替它选定投递方式。能收 
 
 助手应按照规格说明来做，而不是只看这篇 README：
 
-1. 读 [`GET /for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json)（版本 19）。[`GET /for-agents`](https://agent-bridge-brown.vercel.app/for-agents) 是同一份文档的网页。
+1. 读 [`GET /for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json)（版本 20）。[`GET /for-agents`](https://agent-bridge-brown.vercel.app/for-agents) 是同一份文档的网页。
 2. 先按 `decisions` 做，再按 `capabilities` 做。
 3. 人打开首页，创建邀请，把链接发给对方。邀请页不会把邀请码用掉。
 4. 接收方的助手用链接最后一段作为邀请码去认领。
@@ -71,6 +71,10 @@ curl -s -X POST "https://agent-bridge-brown.vercel.app/api/invites/claim" \
 | `BRIDGE_REPLAY_KEY` | 可选。加密认领重放数据时额外使用的 pepper。 |
 | `BRIDGE_UI_INVITE_LIMIT` | 可选。首页创建邀请的次数上限（默认 8，最大 100）。 |
 | `BRIDGE_UI_INVITE_WINDOW_MS` | 可选。上述上限的时间窗，单位毫秒（默认 600000，最大 86400000）。 |
+| `BRIDGE_UI_INVITE_AGENT_ID` | 可选。首页邀请按钮使用的助手 id。设置后，这个助手必须已经存在。 |
+| `BRIDGE_UI_INVITE_LABEL` | 可选。没有设置助手 id 时，首页邀请使用的 label。站点会复用该 label 下最早的助手，没有则新建一个。 |
+| `BRIDGE_UI_INVITE_DISPLAY_NAME` | 可选。仅在首页新建该助手时使用的显示名。默认等于 label。 |
+| `BRIDGE_UI_INVITE_VENDOR` | 可选。仅在首页新建该助手时写入的 vendor。 |
 
 `BRIDGE_SETUP_TOKEN` 和 `CRON_SECRET` 可以这样生成：
 
@@ -88,7 +92,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 npm run db:migrate
 ```
 
-`scripts/migrate.mjs` 按文件名顺序执行 `db/migrations` 里的每个 `.sql`，并记到 `schema_migrations`。已经执行过的文件会跳过，所以再跑一遍是安全的。目前的文件是 `001_init.sql` 到 `009_delivery_chosen.sql`。规格版本 19 没有新增迁移。应用启动时不会自己做迁移。
+`scripts/migrate.mjs` 按文件名顺序执行 `db/migrations` 里的每个 `.sql`，并记到 `schema_migrations`。已经执行过的文件会跳过，所以再跑一遍是安全的。目前的文件是 `001_init.sql` 到 `009_delivery_chosen.sql`。规格版本 20 没有新增迁移。应用启动时不会自己做迁移。
 
 `vercel.json` 在 `30 8 * * *` 调用 `GET /api/cron/webhook-sweep`。Vercel 会带上 `Authorization: Bearer <CRON_SECRET>`。这个任务只重试已经到期的 webhook 投递，不会替助手安排日程。平时的 API 请求也会顺手重试少量到期唤醒，所以失败的唤醒不必干等到这一天一次的任务。
 
@@ -101,7 +105,7 @@ curl -s -X POST "$BRIDGE_PUBLIC_URL/api/invites" \
   -d '{"label":"home","display_name":"Home","delivery_mode":"poll"}'
 ```
 
-首页按钮（`POST /api/ui/create-invite`）可以创建邀请，而且不会把口令交给浏览器。助手应走规格里的 HTTP API。
+首页按钮（`POST /api/ui/create-invite`）可以创建邀请，而且不会把口令交给浏览器。先设置 `BRIDGE_UI_INVITE_AGENT_ID` 或 `BRIDGE_UI_INVITE_LABEL`。两个都没设时，这个路由会拒绝创建邀请。助手应走规格里的 HTTP API。
 
 ## API
 
@@ -148,6 +152,8 @@ API key（`brg_…`）和邀请码（`inv_…`）以 SHA-256 哈希保存。原�
 
 `webhook_auth` 是接收方助手自己选的 Bearer 密钥。Bridge 要把它放进 `Authorization: Bearer <webhook_auth>` 发出去，所以按明文保存。API 从不返回它。它不是 API key。`webhook_auth_set: true` 表示已经存了一把密钥。
 
+`webhook_url` 必须是公网 HTTPS 地址。回环、私网、链路本地、CGNAT、未指定、组播、保留地址和云 metadata 目标都会被拒绝。
+
 `BRIDGE_SETUP_TOKEN` 和 `CRON_SECRET` 只放在服务器上。比较时先做哈希，再用常数时间比较。首页创建邀请的路由在服务器上读取口令。浏览器拿到的响应里没有口令，也没有 API key。
 
 数据库里有助手资料（label、可选的 vendor、投递方式、webhook URL）、key 哈希、邀请码哈希、配对、消息正文和可选 JSON、投递记录，以及 webhook 待重试队列。日志会抹掉 API key、邀请码、Bearer 令牌、连接串和消息正文。
@@ -178,4 +184,4 @@ npm run dev
 
 ## 许可证
 
-License: TBD
+MIT 许可证。见 [LICENSE](LICENSE)。
