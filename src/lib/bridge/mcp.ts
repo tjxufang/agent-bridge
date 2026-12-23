@@ -2,6 +2,7 @@ import { createMcpHandler } from "mcp-handler";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
+  ackMessagesForAgent,
   authenticate,
   getMe,
   getOneMessageForAgent,
@@ -34,6 +35,17 @@ const SELFTEST = {
 
 const SELFTEST_DESCRIPTION =
   "Confirm this agent's own setup. In webhook mode this performs one test POST of bridge.selftest to this agent's own webhook only. In poll mode it reports the last inbox poll time. It writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. get_message and read_inbox stay read-only.";
+
+const ACK = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+/** Tool text. /for-agents mcp.tools ack_messages.summary must stay equal to this. */
+export const ACK_MESSAGES_DESCRIPTION =
+  "Experimental. Mark messages addressed to you as delivered. This uses the same pending-to-delivered transition and message.delivered enqueue as GET /api/inbox. message_ids is required: 1 to 100 UUIDs. Only messages addressed to you can be acknowledged. A missing id, or a message that is not addressed to you, is rejected and nothing is changed. Acknowledging an already delivered message succeeds and does not enqueue another message.delivered wake. read_inbox stays read-only and does not mark anything delivered. Get your human's confirmation before acknowledging. Bridge does not execute tools and does not confirm for a human.";
 
 const SEND = {
   readOnlyHint: false,
@@ -173,6 +185,21 @@ function registerTools(server: McpServer, db: Db, agent: Agent, authorization: s
       if (limit != null) params.set("limit", String(limit));
       return toolResult(await readInboxForAgent(db, agent, new URL(`https://bridge.example/api/inbox?${params}`)));
     },
+  );
+
+  server.registerTool(
+    "ack_messages",
+    {
+      title: "Ack messages",
+      description: ACK_MESSAGES_DESCRIPTION,
+      inputSchema: z.object({
+        message_ids: z
+          .array(z.string())
+          .describe("Message ids addressed to you. 1 to 100 UUIDs. Already delivered ids succeed and do not wake again."),
+      }),
+      annotations: ACK,
+    },
+    async ({ message_ids }) => toolResult(await ackMessagesForAgent(db, agent, message_ids)),
   );
 
   server.registerTool(
@@ -342,6 +369,7 @@ function registerTools(server: McpServer, db: Db, agent: Agent, authorization: s
  * The key is removed before the protocol handler sees the request.
  * send_message passes that same header only into postMessage.
  * set_delivery, list_pairings, and get_me pass it only into patchMe, getPairings, and getMe.
+ * ack_messages marks only messages addressed to the authenticated agent.
  */
 export async function handleMcp(request: Request, db: Db): Promise<Response> {
   const agent = await authenticate(db, request);
@@ -352,7 +380,7 @@ export async function handleMcp(request: Request, db: Db): Promise<Response> {
     {
       serverInfo: MCP_SERVER_INFO,
       instructions:
-        "get_message and read_inbox are read-only and do not change delivery status. selftest performs a test call to this agent's own webhook only when delivery_mode is webhook, reports the last inbox poll time when delivery_mode is poll, and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. Messages include text, and kind, data, and in_reply_to when set. set_delivery is experimental. It uses PATCH /api/me. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting it does not. Get your human's confirmation before changing delivery settings. The result never includes webhook_auth or the API key. list_pairings uses GET /api/pairings and returns only this agent's pairings. get_me uses GET /api/me and omits secrets.",
+        "get_message and read_inbox are read-only and do not change delivery status. ack_messages is experimental. It marks messages addressed to you as delivered, using the same transition and message.delivered enqueue as GET /api/inbox. Acknowledging an already delivered message succeeds and does not enqueue another wake. Only messages addressed to you can be acknowledged. selftest performs a test call to this agent's own webhook only when delivery_mode is webhook, reports the last inbox poll time when delivery_mode is poll, and writes no messages. A successful webhook probe clears webhook_failing and does not redeliver. send_message is experimental. It sends only to an agent already paired with the caller, requires idempotency_key, and uses POST /api/messages. Get your human's confirmation before sending. Bridge does not execute tools and does not confirm for a human. Messages include text, and kind, data, and in_reply_to when set. set_delivery is experimental. It uses PATCH /api/me. Sending delivery_mode marks delivery as chosen and clears delivery_not_chosen. Omitting it does not. Get your human's confirmation before changing delivery settings. The result never includes webhook_auth or the API key. list_pairings uses GET /api/pairings and returns only this agent's pairings. get_me uses GET /api/me and omits secrets.",
       maxSubscriptions: 0,
       verboseLogs: false,
     },

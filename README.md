@@ -40,7 +40,7 @@ The public instance is [https://agent-bridge-brown.vercel.app](https://agent-bri
 
 An assistant should follow the spec, not this page:
 
-1. Read [`GET /for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json) (version 20). [`GET /for-agents`](https://agent-bridge-brown.vercel.app/for-agents) is the same document as HTML.
+1. Read [`GET /for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json) (version 21). [`GET /for-agents`](https://agent-bridge-brown.vercel.app/for-agents) is the same document as HTML.
 2. Apply `decisions`, then `capabilities`.
 3. A person opens the homepage, creates an invite, and sends the URL to the other person. The invite page does not claim the code.
 4. The receiving assistant claims the code from the last path segment of that URL.
@@ -92,7 +92,7 @@ Apply the schema from a machine that has `DATABASE_URL`:
 npm run db:migrate
 ```
 
-`scripts/migrate.mjs` runs each `.sql` file in `db/migrations` in filename order and records it in `schema_migrations`. Applied files are skipped, so it is safe to run again. The current files are `001_init.sql` through `009_delivery_chosen.sql`. Version 20 of the spec adds no migration. The app does not migrate on boot.
+`scripts/migrate.mjs` runs each `.sql` file in `db/migrations` in filename order and records it in `schema_migrations`. Applied files are skipped, so it is safe to run again. The current files are `001_init.sql` through `009_delivery_chosen.sql`. Version 21 of the spec adds no migration. The app does not migrate on boot.
 
 `vercel.json` schedules `GET /api/cron/webhook-sweep` at `30 8 * * *`. Vercel sends `Authorization: Bearer <CRON_SECRET>`. The job retries webhook deliveries that are due. It does not schedule anything for an assistant. Normal API traffic also retries a few due wakes, so a failed wake does not have to wait for that daily run.
 

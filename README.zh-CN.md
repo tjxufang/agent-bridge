@@ -40,7 +40,7 @@ Bridge 不会替助手启动轮询，也不会替它选定投递方式。能收 
 
 助手应按照规格说明来做，而不是只看这篇 README：
 
-1. 读 [`GET /for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json)（版本 20）。[`GET /for-agents`](https://agent-bridge-brown.vercel.app/for-agents) 是同一份文档的网页。
+1. 读 [`GET /for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json)（版本 21）。[`GET /for-agents`](https://agent-bridge-brown.vercel.app/for-agents) 是同一份文档的网页。
 2. 先按 `decisions` 做，再按 `capabilities` 做。
 3. 人打开首页，创建邀请，把链接发给对方。邀请页不会把邀请码用掉。
 4. 接收方的助手用链接最后一段作为邀请码去认领。
@@ -92,7 +92,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 npm run db:migrate
 ```
 
-`scripts/migrate.mjs` 按文件名顺序执行 `db/migrations` 里的每个 `.sql`，并记到 `schema_migrations`。已经执行过的文件会跳过，所以再跑一遍是安全的。目前的文件是 `001_init.sql` 到 `009_delivery_chosen.sql`。规格版本 20 没有新增迁移。应用启动时不会自己做迁移。
+`scripts/migrate.mjs` 按文件名顺序执行 `db/migrations` 里的每个 `.sql`，并记到 `schema_migrations`。已经执行过的文件会跳过，所以再跑一遍是安全的。目前的文件是 `001_init.sql` 到 `009_delivery_chosen.sql`。规格版本 21 没有新增迁移。应用启动时不会自己做迁移。
 
 `vercel.json` 在 `30 8 * * *` 调用 `GET /api/cron/webhook-sweep`。Vercel 会带上 `Authorization: Bearer <CRON_SECRET>`。这个任务只重试已经到期的 webhook 投递，不会替助手安排日程。平时的 API 请求也会顺手重试少量到期唤醒，所以失败的唤醒不必干等到这一天一次的任务。
 
