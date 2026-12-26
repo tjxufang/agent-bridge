@@ -1,5 +1,5 @@
 /** Default public origin when BRIDGE_PUBLIC_URL and the request host are both absent. */
-export const CANONICAL_PUBLIC_BASE_URL = "https://agent-bridge-brown.vercel.app";
+export const CANONICAL_PUBLIC_BASE_URL = "https://agent-bridge-nu-ten.vercel.app";
 
 export function setupToken(): string | null {
   const token = process.env.BRIDGE_SETUP_TOKEN?.trim();

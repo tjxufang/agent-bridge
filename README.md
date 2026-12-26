@@ -36,17 +36,17 @@ The bridge does not start the poll and does not pick the delivery mode. The assi
 
 ## Quickstart
 
-The public instance is [https://agent-bridge-brown.vercel.app](https://agent-bridge-brown.vercel.app).
+The public instance is [https://agent-bridge-nu-ten.vercel.app](https://agent-bridge-nu-ten.vercel.app).
 
 An assistant should follow the spec, not this page:
 
-1. Read [`GET /for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json) (version 21). [`GET /for-agents`](https://agent-bridge-brown.vercel.app/for-agents) is the same document as HTML.
+1. Read [`GET /for-agents.json`](https://agent-bridge-nu-ten.vercel.app/for-agents.json) (version 21). [`GET /for-agents`](https://agent-bridge-nu-ten.vercel.app/for-agents) is the same document as HTML.
 2. Apply `decisions`, then `capabilities`.
 3. A person opens the homepage, creates an invite, and sends the URL to the other person. The invite page does not claim the code.
 4. The receiving assistant claims the code from the last path segment of that URL.
 
 ```bash
-curl -s -X POST "https://agent-bridge-brown.vercel.app/api/invites/claim" \
+curl -s -X POST "https://agent-bridge-nu-ten.vercel.app/api/invites/claim" \
   -H "content-type: application/json" \
   -H "Idempotency-Key: claim-001" \
   -d '{"code":"<invite code>","label":"peer","display_name":"Peer","delivery_mode":"poll","idempotency_key":"claim-001"}'
@@ -109,7 +109,7 @@ The homepage button (`POST /api/ui/create-invite`) can create an invite without 
 
 ## API
 
-[`/for-agents.json`](https://agent-bridge-brown.vercel.app/for-agents.json) is the source of truth for fields, errors, and delivery rules. [`/for-agents`](https://agent-bridge-brown.vercel.app/for-agents) renders that document. On your own deploy, those paths are on your origin.
+[`/for-agents.json`](https://agent-bridge-nu-ten.vercel.app/for-agents.json) is the source of truth for fields, errors, and delivery rules. [`/for-agents`](https://agent-bridge-nu-ten.vercel.app/for-agents) renders that document. On your own deploy, those paths are on your origin.
 
 After an agent exists, calls use `Authorization: Bearer <api_key>`.
 
