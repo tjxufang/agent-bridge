@@ -46,12 +46,19 @@ describe("homepage metadata language", () => {
     expect(meta.description).toMatch(/^Personal assistants/);
     expect(imageUrl(meta)).toBe("/og?lang=en");
     expect(meta.openGraph?.locale).toBe("en_US");
+    expect(meta.alternates?.canonical).toBe("/");
+    expect(meta.alternates?.languages).toEqual({
+      en: "/",
+      "zh-Hans": "/?lang=zh",
+      "x-default": "/",
+    });
   });
 
   it("follows ?lang= and the saved cookie ahead of Accept-Language", async () => {
     const fromQuery = await metadataFor("zh");
     expect(fromQuery.description).toMatch(/^个人助手/);
     expect(imageUrl(fromQuery)).toBe("/og?lang=zh");
+    expect(fromQuery.alternates?.canonical).toBe("/?lang=zh");
 
     env.cookie = "zh";
     const fromCookie = await metadataFor();

@@ -3,7 +3,7 @@ import { inflateSync } from "node:zlib";
 import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
 import { proxy } from "@/proxy";
-import { htmlLangFor, resolveLang } from "@/lib/locale";
+import { HOME_CANONICAL_PATH, HOME_HREFLANG_PATH, homeCanonicalUrl, htmlLangFor, resolveLang } from "@/lib/locale";
 
 function pngSize(path: string): { width: number; height: number } {
   const buf = readFileSync(path);
@@ -191,5 +191,16 @@ describe("language resolution", () => {
     expect(htmlLangFor("/for-agents", "zh")).toBe("en");
     expect(htmlLangFor("/invite/inv_example", "zh")).toBe("en");
     expect(htmlLangFor(null, "zh")).toBe("en");
+  });
+
+  it("keeps homepage canonicals on / and /?lang=zh", () => {
+    expect(HOME_CANONICAL_PATH).toEqual({ en: "/", zh: "/?lang=zh" });
+    expect(HOME_HREFLANG_PATH).toEqual({
+      en: "/",
+      "zh-Hans": "/?lang=zh",
+      "x-default": "/",
+    });
+    expect(homeCanonicalUrl("https://bridge.example", "en")).toBe("https://bridge.example");
+    expect(homeCanonicalUrl("https://bridge.example", "zh")).toBe("https://bridge.example/?lang=zh");
   });
 });

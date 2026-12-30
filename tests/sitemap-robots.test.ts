@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANONICAL_PUBLIC_BASE_URL } from "@/lib/config";
+import { homeCanonicalUrl, homeHreflangUrls } from "@/lib/locale";
 
 const headerState = vi.hoisted(() => ({
   host: "localhost:3000" as string | null,
@@ -28,6 +29,10 @@ async function loadRobots() {
   return robots();
 }
 
+function sitemapUrls(origin: string): string[] {
+  return [homeCanonicalUrl(origin, "en"), homeCanonicalUrl(origin, "zh"), `${origin}/for-agents`];
+}
+
 describe("sitemap.xml", () => {
   beforeEach(() => {
     delete process.env.BRIDGE_PUBLIC_URL;
@@ -40,37 +45,30 @@ describe("sitemap.xml", () => {
     delete process.env.BRIDGE_PUBLIC_URL;
   });
 
-  it("lists the homepage and /for-agents from BRIDGE_PUBLIC_URL", async () => {
+  it("lists both homepage canonicals and /for-agents from BRIDGE_PUBLIC_URL", async () => {
     process.env.BRIDGE_PUBLIC_URL = "https://selfhost.example/ignored";
     const entries = await loadSitemap();
-    expect(entries.map((entry) => entry.url)).toEqual([
-      "https://selfhost.example",
-      "https://selfhost.example/for-agents",
-    ]);
+    expect(entries.map((entry) => entry.url)).toEqual(sitemapUrls("https://selfhost.example"));
+    expect(entries[0]?.alternates?.languages).toEqual(homeHreflangUrls("https://selfhost.example"));
+    expect(entries[1]?.alternates?.languages).toEqual(homeHreflangUrls("https://selfhost.example"));
   });
 
   it("uses the request origin when BRIDGE_PUBLIC_URL is unset", async () => {
     headerState.host = "127.0.0.1:3000";
     headerState.forwardedHost = "preview.example";
     const entries = await loadSitemap();
-    expect(entries.map((entry) => entry.url)).toEqual([
-      "https://preview.example",
-      "https://preview.example/for-agents",
-    ]);
+    expect(entries.map((entry) => entry.url)).toEqual(sitemapUrls("https://preview.example"));
   });
 
   it("falls back to the canonical host when the request has no origin", async () => {
     headerState.host = null;
     const entries = await loadSitemap();
-    expect(entries.map((entry) => entry.url)).toEqual([
-      CANONICAL_PUBLIC_BASE_URL,
-      `${CANONICAL_PUBLIC_BASE_URL}/for-agents`,
-    ]);
+    expect(entries.map((entry) => entry.url)).toEqual(sitemapUrls(CANONICAL_PUBLIC_BASE_URL));
   });
 
-  it("omits Chinese query URLs, API routes, invite links, and /status", async () => {
+  it("omits API routes, invite links, and /status", async () => {
     const urls = (await loadSitemap()).map((entry) => entry.url).join("\n");
-    expect(urls).not.toContain("lang=zh");
+    expect(urls).toContain("/?lang=zh");
     expect(urls).not.toContain("/api/");
     expect(urls).not.toContain("/invite");
     expect(urls).not.toContain("/status");
@@ -90,12 +88,11 @@ describe("robots.txt", () => {
     delete process.env.BRIDGE_PUBLIC_URL;
   });
 
-  it("allows public pages, keeps agent docs crawlable, and points at the sitemap", async () => {
+  it("allows crawling and points at the sitemap", async () => {
     const doc = await loadRobots();
     expect(doc.rules).toEqual({
       userAgent: "*",
-      allow: ["/", "/for-agents", "/for-agents.json"],
-      disallow: "/api/",
+      allow: "/",
     });
     expect(doc.sitemap).toBe(`${CANONICAL_PUBLIC_BASE_URL}/sitemap.xml`);
   });
