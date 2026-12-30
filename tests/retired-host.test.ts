@@ -113,6 +113,13 @@ describe("retired host matching", () => {
     expect(brownRobots.status).toBe(200);
     expect(brownRobots.headers.get("location")).toBeNull();
 
+    const brownVerify = proxy(
+      request("https://agent-bridge-brown.vercel.app/google71d71d11b97b4de5.html"),
+    );
+    expect(brownVerify.status).toBe(200);
+    expect(brownVerify.headers.get("location")).toBeNull();
+    expect(brownVerify.headers.get("set-cookie")).toBeNull();
+
     const preview = proxy(request("https://agent-bridge-git-main-team.vercel.app/"));
     expect(preview.status).toBe(200);
     expect(preview.headers.get("location")).toBeNull();
