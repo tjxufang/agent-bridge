@@ -3,15 +3,10 @@ import { headers } from "next/headers";
 import { HomePage } from "@/components/home-page";
 import { documentedBaseUrlFromHeaders } from "@/lib/config";
 import { homeCopy } from "@/lib/home-copy";
-import type { Lang } from "@/lib/locale";
+import { HOME_CANONICAL_PATH, HOME_HREFLANG_PATH, type Lang } from "@/lib/locale";
 import { requestLang } from "@/lib/request-lang";
 
 export const dynamic = "force-dynamic";
-
-const CANONICAL: Record<Lang, string> = {
-  en: "/",
-  zh: "/?lang=zh",
-};
 
 async function langFromParams(searchParams: Promise<{ lang?: string | string[] }>): Promise<Lang> {
   const params = await searchParams;
@@ -26,7 +21,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const lang = await langFromParams(searchParams);
   const copy = homeCopy[lang];
-  const canonical = CANONICAL[lang];
+  const canonical = HOME_CANONICAL_PATH[lang];
   const image = `/og?lang=${lang}`;
 
   return {
@@ -34,11 +29,7 @@ export async function generateMetadata({
     description: copy.metaDescription,
     alternates: {
       canonical,
-      languages: {
-        en: CANONICAL.en,
-        "zh-Hans": CANONICAL.zh,
-        "x-default": CANONICAL.en,
-      },
+      languages: HOME_HREFLANG_PATH,
     },
     openGraph: {
       type: "website",
