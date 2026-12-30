@@ -39,6 +39,14 @@ describe("retired host matching", () => {
     const home = proxy(request("https://agent-bridge-beta.vercel.app/?lang=en"));
     expect(home.status).toBe(308);
     expect(home.headers.get("location")).toBe(`${CANONICAL_PUBLIC_BASE_URL}/?lang=en`);
+
+    const sitemap = proxy(request("https://agent-bridge-beta.vercel.app/sitemap.xml"));
+    expect(sitemap.status).toBe(308);
+    expect(sitemap.headers.get("location")).toBe(`${CANONICAL_PUBLIC_BASE_URL}/sitemap.xml`);
+
+    const robots = proxy(request("https://agent-bridge-beta.vercel.app/robots.txt"));
+    expect(robots.status).toBe(308);
+    expect(robots.headers.get("location")).toBe(`${CANONICAL_PUBLIC_BASE_URL}/robots.txt`);
   });
 
   it("returns 410 JSON for beta API calls and does not redirect", async () => {
@@ -96,6 +104,14 @@ describe("retired host matching", () => {
     const local = proxy(request("http://localhost:3000/for-agents.json"));
     expect(local.status).toBe(200);
     expect(local.headers.get("location")).toBeNull();
+
+    const brownSitemap = proxy(request("https://agent-bridge-brown.vercel.app/sitemap.xml"));
+    expect(brownSitemap.status).toBe(200);
+    expect(brownSitemap.headers.get("location")).toBeNull();
+
+    const brownRobots = proxy(request("https://agent-bridge-brown.vercel.app/robots.txt"));
+    expect(brownRobots.status).toBe(200);
+    expect(brownRobots.headers.get("location")).toBeNull();
 
     const preview = proxy(request("https://agent-bridge-git-main-team.vercel.app/"));
     expect(preview.status).toBe(200);
